@@ -9,8 +9,7 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { decompress as zripDecompress } from "@paddor/zrip";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { decompress, ZstdError, ZstdErrorCode } from "../dist/decompress.js";
 import { jsonLines, mixedCorpus, repFriendly } from "./helpers/corpus.ts";
 import { ensureZrip } from "./helpers/zrip_init.ts";
@@ -113,7 +112,7 @@ before(async () => {
 describe("sequence FSE tables", () => {
   test("custom tables are chosen on sequence-heavy data and interop", () => {
     const data = mixedCorpus(200_000);
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "mixed-200k");
     const modes = sequenceModes(frame);
     assert.ok(modes.length > 0, "expected sequence sections");
@@ -128,7 +127,7 @@ describe("sequence FSE tables", () => {
     // description would cost more than it saves there, so mode selection must
     // leave these alone.
     const data = encoder.encode("compress-me-please ".repeat(400));
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "short-seq-run");
     for (const m of sequenceModes(frame)) {
       assert.deepEqual(m, [0, 0, 0], "a handful of sequences should not carry table descriptions");
@@ -145,18 +144,8 @@ describe("sequence FSE tables", () => {
       repFriendly(30_000),
       encoder.encode("abcd".repeat(5_000)),
     ]) {
-      for (const m of sequenceModes(compressStrong(data))) {
+      for (const m of sequenceModes(compress(data))) {
         assert.ok(!m.includes(1), `unexpected RLE mode in ${JSON.stringify(m)}`);
-      }
-    }
-  });
-
-  test("L1 stays on the predefined tables", () => {
-    for (const data of [mixedCorpus(200_000), encoder.encode(jsonLines(500))]) {
-      const frame = compressFast(data);
-      assertRoundTrips(frame, data, "L1 predefined");
-      for (const m of sequenceModes(frame)) {
-        assert.deepEqual(m, [0, 0, 0], "L1 must not emit custom or RLE sequence tables");
       }
     }
   });
@@ -186,8 +175,7 @@ describe("sequence FSE tables", () => {
     shapes.push({ name: "spread-offsets", data: spread });
 
     for (const shape of shapes) {
-      assertRoundTrips(compressStrong(shape.data), shape.data, `Strong ${shape.name}`);
-      assertRoundTrips(compressFast(shape.data), shape.data, `Fast ${shape.name}`);
+      assertRoundTrips(compress(shape.data), shape.data, shape.name);
     }
   });
 
@@ -198,12 +186,12 @@ describe("sequence FSE tables", () => {
     // instead: L3 must still crush the raw payload on compressible mixed.
     for (const n of [4_000, 40_000, 200_000]) {
       const data = mixedCorpus(n);
-      const l3 = compressStrong(data).length;
+      const l3 = compress(data).length;
       assert.ok(
         l3 < data.length * 0.35,
         `Strong (${l3}) should stay well under raw (${data.length}) at n=${n}`,
       );
-      assertRoundTrips(compressStrong(data), data, `Strong mixed-${n}`);
+      assertRoundTrips(compress(data), data, `Strong mixed-${n}`);
     }
   });
 
@@ -223,7 +211,7 @@ describe("sequence FSE tables", () => {
    */
   test("Accuracy_Log above the per-stream ceiling is rejected", () => {
     const data = mixedCorpus(200_000);
-    const frame = compressStrong(data);
+    const frame = compress(data);
     // Tables appear in the stream in LL, OF, ML order, right after the
     // Symbol_Compression_Modes byte, so only the first FSE_Compressed stream
     // of a block is at a known offset.

@@ -42,19 +42,14 @@ export type SubjectId =
   | "wzstd-noverify"
   | "wzstd-stream"
   | "fzstd"
+  | "fflate-gunzip"
   | "zrip"
   | "node-zlib"
   // encode
-  | "wzstd-fast"
-  | "wzstd-strong"
-  | "wzstd-ultra"
+  | "wzstd-compress"
   /** Pure-JS GZIP peer (fflate default level). Cross-format, not a zstd ceiling. */
   | "fflate-gzip"
-  /** Host C zlib gzip (default level 6). Ceiling for pure-JS gzip. */
-  | "node-gzip"
-  | "zrip-1"
   | "zrip-3"
-  | "node-zlib-fast8"
   | "node-zlib-3"
   | "node-zlib-19";
 
@@ -94,8 +89,8 @@ export type Isolate = {
 };
 
 /** Timing shape, shared so parent-reported and child-measured runs agree. */
-export const TARGET_MS = 150;
-export const TRIALS = 5;
+export const TARGET_MS = 50;
+export const TRIALS = 3;
 /** Chunk size for the streaming decode subject — small enough to really stream. */
 export const STREAM_CHUNK = 64 * 1024;
 

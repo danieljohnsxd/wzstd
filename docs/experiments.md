@@ -2807,33 +2807,139 @@ Isolated encode (`--no-ultra`, same session as fflate; machine ~0.7× the
 
 ---
 
-## Current product snapshot — **2026-08-14** (authoritative)
+### Sweet-spot consolidation, hot-path Tetris clears, and security hardening — **shipped 2026-12-05**
+
+**1. Root cause of the Silesia ratio cliff.**
+Strong previously trailed `fflate gzip` by 6.3 pts on Silesia (`0.4853` vs
+`0.4227`). Measuring `offsetSurcharge16` on Silesia exposed the cause:
+`offsetSurcharge16: 72` from code 3 (tuned earlier on a single GeoJSONL extra
+corpus) added +58.5 to +76.5 penalty bits to 64 KiB–1 MiB matches, causing Strong
+to reject ~97% of Silesia matches (2.8% hit rate, 278.7M probes). Setting
+`offsetSurcharge16: 0` dropped Silesia ratio from **0.4853 → 0.4053** (chain 4
+4-slot row) while cutting probes **−87.6%**.
+
+Because the 4-slot 17-bit row matcher + zero surcharge + Huffman + custom FSE
+beat old Fast on ratio and speed (on Silesia) and crushed old Strong on both
+ratio (−16.5% smaller on Silesia) and speed (>3× faster relative to `fflate`),
+the three tiers (`compressFast`, `compressStrong`, `compressUltra`) and dead
+matcher levers (binary tree, optimal parse, secondary long-hash, lazy depth,
+surcharges) were collapsed into a single `wzstd/compress` subpath (`compress`,
+`Compress`, `compressStream`). `@chenglou/freerange` (unused on the hot core)
+was removed.
+
+**2. Encoder hot-path Tetris clears (no ratio loss, then +1.1% better synthetic).**
+
+- `src/compress/fse.ts`: replaced the O(symbols × tableSize) `stateForNext`
+  matrix (~108 KB per custom FSE table) with a compact O(tableSize) `stateTable`
+  - per-symbol split thresholds (~1 KB) and `Uint16Array` state paths.
+- `src/compress/huffman.ts`: single-pass inlined 24-bit bit-accumulator in
+  `encodeHuffmanStream` plus an exact-bit lower-bound early-out before encoding
+  4 streams on incompressible literals.
+- `src/compress/block.ts`: parallel typed-array `SequenceBuffer` (`ll`/`ml`/`of`),
+  O(1) `LL_CODE_LUT` / `ML_CODE_LUT`, inlined reverse sequence bit-writer (no
+  closure context boxing), and per-encoder reusable scratch arrays.
+- `src/compress/fse-tables.ts`: cached `slotCounts` for predefined tables.
+- `src/compress/index.ts`:
+  - Eliminated the 128 KiB `rowHead` array by shifting 4-slot buckets in place
+    (newest-first), halving random L2/L3 cache misses per lookup/insert.
+  - Switched `loadU32` to `DataView.getUint32(i, true)` and branchless
+    `matchLengthAt` (`(31 - Math.clz32(x & -x)) >>> 3`).
+  - Proved that newest-first hash candidates have non-decreasing offset bits
+    (after explicit rep probes), eliminating `minLenBase` and per-probe
+    `Math.ceil` floating-point divisions in favor of `getUint32 === needle`
+    first + one-byte `data[candidate + bestLength]` filter.
+  - Inlined single-position hash insertion inside `bestMatchAt`.
+  - Fast `isAllSame` RLE pre-check before `planBlock` (4-byte RLE blocks on
+    constant inputs at multi-GB/s).
+  - Edge-only match insertion for `len > 16` (`start+1, start+2, end-2, end-1`):
+    improved synthetic ratio `0.1517 → 0.1500` (−1.1%) while holding Silesia at
+    `0.4054` (`xml 0.1195 → 0.1184`).
+  - Fixed streaming `Compress.compact()` bug: previously compacted and re-allocated
+    the 2.1 MiB hash table on **every** 128 KiB block past 1 MiB (8× redundant
+    work); now compacts lazily only when the 2 MiB buffer fills and resets the
+    hash table in place with zero allocations.
+
+**Rejected during this climb:**
+
+- Duplicating a giant inlined `planBlockRows`: added +2.6 kB (+0.74 kB gzip) and
+  slowed synthetic due to V8 compile/tier-up time. Reverted.
+- Even-stride (`step = 4`) sampling in `estimateLiteralBits16`: regressed 16-bit
+  pixel files (`x-ray` `0.6660 → 0.6738`) by skipping alternating bytes. Reverted.
+
+**3. Security, RFC 8878 & API safety hardening (`src/decompress.ts`, `src/compress/index.ts`).**
+
+- `Decompress.push` converted from recursive frame handling to an iterative loop
+  (fixes stack overflow + O(n²) padding copies on 25k concatenated skippable /
+  empty frames); one-shot `decompress` throws `UnexpectedEOF` on truncated
+  skippable frames; fixed `ob.length << 1` → `ob.length * 2` past 1 GiB.
+- Fixed a CVE-class infinite-loop DoS inherited from `fzstd` in `rhu`: a 17-byte
+  frame with a single-symbol FSE Huffman weight table (`btr1 == btr2 == 0`)
+  spun forever; bounding `wc <= 254` inside the loop caps it at 128 iterations.
+- Added `!wes || mb > 11` check in `rhu` before table allocation, `ebt > bt`
+  check in `rhu`, `sym > mxs` break in `rfse`'s repeat loop, and `31 - Math.clz32(val)`
+  for `msb`.
+- Fixed absent-FCS sentinel (`st.u = -1` instead of `0`) so explicit `FCS = 0`
+  rejects non-empty output; added compressed-block boundary checks (`bt <= ebt`),
+  `dhu4` jump-table validation, and exact sequence bitstream consumption check
+  (`spos + lbtr + mbtr + obtr === bt << 3`).
+- Added runtime `Uint8Array` validation (`TypeError` on strings/`ArrayBuffer`/etc.)
+  on all public entry points and actionable `ZstdError` messages for dictionary
+  frames, undersized `opts.out`, and multi-frame `opts.out`.
+
+**4. Harness sharpening & peer cleanup.**
+`scripts/helpers/isolate.ts` defaults changed to `TARGET_MS = 50, TRIALS = 3`
+(5× faster per item). Default encode roster is `wzstd`, `fflate gzip`, and
+`node:zlib -3`; `--peers` adds `zrip -3` (removed redundant `node:zlib gzip`,
+`zrip -1`, `node:zlib fast8`, and `tests/helpers/node_gzip.ts`). `bench:summary`
+decode measures `wzstd` (`own` + `lvl3`), `wzstd streaming`, `fzstd`, **`fflate
+gunzip`** (pure-JS gzip decode of the same payloads), `zrip`, and `node:zlib`,
+reporting both `vs-fz` and `vs fflate gunzip` directly (~33 s on Silesia, ~5.5 min
+on the full 78-payload main set vs ~40 min previously).
+
+**Isolated standing numbers (`pnpm bench:summary`, Apple M3, Node 24):**
+
+Encode (whole-payload ratio, median MB/s in):
+
+| encoder      | synthetic ratio | synthetic MB/s | Silesia ratio | Silesia MB/s |
+| ------------ | --------------: | -------------: | ------------: | -----------: |
+| **wzstd**    |      **0.1500** |       **42.5** |    **0.4054** |     **17.3** |
+| fflate gzip  |          0.2044 |           31.0 |        0.4227 |         16.5 |
+| node:zlib -3 |          0.1497 |          603.8 |        0.4079 |        111.6 |
+
+Decode (median MB/s out, same run):
+
+| decoder         | verifies | syn own | syn lvl3 | syn gzip | Sil own | Sil lvl3 | Sil gzip |
+| --------------- | -------: | ------: | -------: | -------: | ------: | -------: | -------: |
+| **wzstd**       |      yes |   282.8 |    302.8 |        — |   100.4 |    111.8 |        — |
+| wzstd streaming |      yes |       — |    244.0 |        — |       — |    113.4 |        — |
+| fzstd           |    never |       — |    282.1 |        — |       — |     98.0 |        — |
+| fflate gunzip   |    crc32 |       — |        — |    379.6 |       — |        — |    129.8 |
+| zrip (WASM)     |      yes |       — |    736.8 |        — |       — |    546.1 |        — |
+| node:zlib (C)   |      yes |       — |    646.2 |        — |       — |    424.2 |        — |
+
+Medians of per-payload ratios: `vs-fz` **1.16×** synthetic (`1.31×` CLI pipe),
+**1.02–1.18×** Silesia (`nv/fz` **1.23×** Silesia); `vs fflate gunzip` **0.82×**
+synthetic, **0.83×** Silesia.
+
+---
+
+## Current product snapshot — **2026-12-05** (authoritative)
 
 Keep this section in step with `README.md` / `AGENTS.md` / package exports.
-Historical rows above may still say L1/L3 — that was the old public name.
+Historical rows above may still say L1/L3 or Fast/Strong/Ultra — those were the
+previous public names.
 
-| Export                                           | File                                 | Matcher / notes                                                                   |
-| ------------------------------------------------ | ------------------------------------ | --------------------------------------------------------------------------------- |
-| `compressFast`                                   | `src/compress/fast.ts`               | one-shot; FCS + checksum; chain 4, hash 17 / row 4, skip-shift 8, raw lits, 1 MiB |
-| `CompressFast` / `compressFastStream`            | `src/compress/fast.ts`               | stream; no FCS, 1 MiB window, checksum; wraps `EncodeStream`                      |
-| `compressStrong`                                 | `src/compress/strong.ts`             | one-shot; FCS + checksum; chain 20, patience 4, Huffman + FSE, 1 MiB              |
-| `CompressStrong` / `compressStrongStream`        | `src/compress/strong.ts`             | stream; same framing as streaming Fast                                            |
-| `compressUltra`                                  | `src/compress/ultra.ts`              | one-shot only; chain 24 / patience 2 + long-hash lim4 + 8 MiB                     |
-| `decompress` / `Decompress` / `decompressStream` | `src/decompress.ts`, `src/stream.ts` | checksum verify **default on**; `{ checksum: false }` only opt-out                |
+| Export                                           | File                                 | Strategy / notes                                                                                          |
+| ------------------------------------------------ | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `compress` (`wzstd/compress`)                    | `src/compress/index.ts`              | one-shot; FCS + checksum; 17-bit 4-slot newest-first rows, rep probes, skip-shift 8, Huffman + FSE, 1 MiB |
+| `Compress` / `compressStream` (`wzstd/compress`) | `src/compress/index.ts`              | stream; no FCS, 1 MiB window, checksum; real 128 KiB blocks, lazy amortized compaction                    |
+| `decompress` / `Decompress` / `decompressStream` | `src/decompress.ts`, `src/stream.ts` | checksum verify **default on**; `{ checksum: false }` only opt-out; 64 MiB `maxSize`, 128 MiB window cap  |
 
-**Known residual gaps (not blockers):**
+**Bundle sizes (`dist/`, minified ESM):**
 
-- Fast can still beat Strong on some shapes (raw 8-bit match pricing vs entropy).
-- Byte-weighted synthetic totals flatten Ultra; equal-weight group means and
-  per-profile tables tell the truth.
-- Workload ↔ synthetic map: "Workloads where long matches fire" table above.
+- Decoder (`dist/decompress.js` + `dist/xxh64-*.js`): ~15.8 kB raw / **~6.5 kB gzip**.
+- Encoder (`dist/compress.js`): ~24.8 kB raw / **~8.8 kB gzip** (~15.3 kB gzip total with decoder).
 
-**Standing constraints.** Strong `patience` 4 keeps `rep-friendly-*` from
-first-hit-final. Fast hash 17 is the knee (18/19 regress small synthetic).
-Strong hash 17 keeps `chainLimit` 20 / `rowBits` 5 — shrinking either blows up
-`mixed-*`. Decoder source is the verifying path already in the ledger; copy-loop
-and extra-bit-skip reshapes lose on cached Silesia frames.
-
-**Harness.** Encode benches isolate per subject; `bench:summary` encodes first,
-then decodes. Matcher size A/B: `pnpm bench:ab`. Decode A/B against cached
-frames: `pnpm bench:ab-decode`. Probe work: `--stats` or `pnpm bench:match-stats`.
+**Harness.** Encode benches isolate per subject (`TARGET_MS = 50, TRIALS = 3`);
+`bench:summary` encodes first, then decodes. Decode A/B against cached frames:
+`pnpm bench:ab-decode`. Differential fuzzing vs `node:zlib`: `pnpm fuzz`.

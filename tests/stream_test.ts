@@ -10,11 +10,8 @@ import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { decompress as zripDecompress } from "@paddor/zrip";
 import { ZstdError, ZstdErrorCode } from "../dist/decompress.js";
-import { CompressFast, compressFast, compressFastStream } from "../dist/compressFast.js";
-import { CompressStrong, compressStrong, compressStrongStream } from "../dist/compressStrong.js";
-import { compressUltra } from "../dist/compressUltra.js";
+import { Compress, compress, compressStream } from "../dist/compress.js";
 import { Decompress, decompress, decompressStream } from "../dist/index.js";
-import * as compressUltraMod from "../dist/compressUltra.js";
 import { huffmanLiteralsPayload } from "./helpers/corpus.ts";
 import { frameHeaderSize, walkBlocks } from "./helpers/frame.ts";
 import { ensureZrip } from "./helpers/zrip_init.ts";
@@ -222,7 +219,7 @@ function assertStreamingFrame(frame: Uint8Array, src: Uint8Array, label: string)
 describe("decompressStream", () => {
   test("matches one-shot decompress across chunk sizes", async () => {
     const src = payload(400_000);
-    const frame = compressStrong(src);
+    const frame = compress(src);
     // 1-byte chunks split every header and bitstream field; huge chunks take
     // the whole-frame path. Both must land on the same bytes.
     for (const chunk of [1, 7, 64, 1024, 65_536, frame.length * 2]) {
@@ -244,8 +241,8 @@ describe("decompressStream", () => {
   test("multi-frame input concatenates", async () => {
     const a = payload(50_000);
     const b = bytes("second frame ".repeat(500));
-    const fa = compressStrong(a);
-    const fb = compressStrong(b);
+    const fa = compress(a);
+    const fb = compress(b);
     const joined = new Uint8Array(fa.length + fb.length);
     joined.set(fa, 0);
     joined.set(fb, fa.length);
@@ -256,12 +253,12 @@ describe("decompressStream", () => {
   });
 
   test("empty input yields empty output", async () => {
-    const frame = compressStrong(new Uint8Array(0));
+    const frame = compress(new Uint8Array(0));
     assert.deepEqual(await runStream(frame, 8), new Uint8Array(0));
   });
 
   test("truncated input rejects the stream", async () => {
-    const frame = compressStrong(payload(100_000));
+    const frame = compress(payload(100_000));
     await assert.rejects(
       () => runStream(frame.subarray(0, frame.length - 40), 512),
       (err: unknown) => err instanceof ZstdError,
@@ -276,7 +273,7 @@ describe("decompressStream", () => {
     // with no digest can still return wrong bytes as success; that path is
     // covered in checksum_test, not here.)
     const src = payload(100_000);
-    const frame = compressStrong(src);
+    const frame = compress(src);
     let seed = 24_601;
     const rnd = (): number => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32;
     let rejected = 0;
@@ -307,14 +304,14 @@ describe("decompressStream", () => {
     // If a block were a view into the sliding window, a later block would
     // mutate an already-enqueued chunk and the joined result would be wrong.
     const src = payload(600_000);
-    const out = await runStream(compressStrong(src), 8192);
+    const out = await runStream(compress(src), 8192);
     assert.deepEqual(out, src);
-    assert.deepEqual(decompress(compressStrong(src)), src);
+    assert.deepEqual(decompress(compress(src)), src);
   });
 
   test("skippable frames are skipped on the TransformStream path", async () => {
     const src = payload(20_000);
-    const frame = compressStrong(src);
+    const frame = compress(src);
     const skip = skippableFrame(bytes("meta"));
     assert.deepEqual(await runStream(joinFrames(skip, frame, skip), 64), src);
   });
@@ -323,7 +320,7 @@ describe("decompressStream", () => {
 describe("Decompress push", () => {
   test("matches one-shot and TransformStream on a streaming Fast frame", async () => {
     const src = payload(180_000);
-    const frame = collectPush(CompressFast, src, 4096);
+    const frame = collectPush(Compress, src, 4096);
     assert.equal(hasFcs(frame), false);
     const oneShot = decompress(frame);
     for (const chunk of [1, 17, 4096, frame.length]) {
@@ -335,8 +332,8 @@ describe("Decompress push", () => {
   test("concatenates data frames and ignores skippable ones", () => {
     const a = payload(8_000);
     const b = payload(9_000);
-    const fa = collectPush(CompressFast, a, 1024);
-    const fb = collectPush(CompressStrong, b, 1024);
+    const fa = collectPush(Compress, a, 1024);
+    const fb = collectPush(Compress, b, 1024);
     const skip = skippableFrame(bytes("seek-table"));
     const joined = joinFrames(skip, fa, skip, fb);
     const expected = joinFrames(a, b);
@@ -346,7 +343,7 @@ describe("Decompress push", () => {
 
   test("empty non-final pushes do not change the result", () => {
     const src = payload(12_000);
-    const frame = compressFast(src);
+    const frame = compress(src);
     const parts: Array<Uint8Array> = [];
     const dec = new Decompress((data) => {
       if (data.length > 0) parts.push(data.slice());
@@ -361,7 +358,7 @@ describe("Decompress push", () => {
 
   test("ondata can be bound after construct", () => {
     const src = payload(4_000);
-    const frame = compressStrong(src);
+    const frame = compress(src);
     const parts: Array<Uint8Array> = [];
     const dec = new Decompress();
     dec.ondata = (data) => {
@@ -372,15 +369,12 @@ describe("Decompress push", () => {
   });
 });
 
-describe("compressFast / compressStrong streams", () => {
+describe("compress streams", () => {
   before(async () => {
     await ensureZrip();
   });
 
-  const tiers = [
-    ["Fast", CompressFast, compressFastStream],
-    ["Strong", CompressStrong, compressStrongStream],
-  ] as const;
+  const tiers = [["compress", Compress, compressStream]] as const;
 
   for (const [name, Ctor, factory] of tiers) {
     test(`${name} push matches decode across chunk sizes`, () => {
@@ -438,8 +432,8 @@ describe("compressFast / compressStrong streams", () => {
     const src = new Uint8Array(BLOCK_MAX + 64);
     for (let i = 0; i < src.length; i++) src[i] = (Math.imul(i + 17, 1103515245) >>> 24) & 0xff;
     src.set(src.subarray(BLOCK_MAX - 32, BLOCK_MAX), BLOCK_MAX);
-    const streamed = collectPush(CompressFast, src, BLOCK_MAX);
-    const oneshot = compressFast(src);
+    const streamed = collectPush(Compress, src, BLOCK_MAX);
+    const oneshot = compress(src);
     assert.deepEqual(decompress(streamed), src);
     // Streaming header is 6 bytes, one-shot at this size is 9. A missed
     // 32-byte match costs far more than that.
@@ -451,7 +445,7 @@ describe("compressFast / compressStrong streams", () => {
 
   test("a single large push stays bounded and still compactifies", () => {
     const src = payload(WINDOW_1MIB + 400_000);
-    const frame = collectPush(CompressFast, src, src.length);
+    const frame = collectPush(Compress, src, src.length);
     assertStreamingFrame(frame, src, "Fast single 1.4 MiB push");
   });
 
@@ -461,8 +455,8 @@ describe("compressFast / compressStrong streams", () => {
     const src = new Uint8Array(WINDOW_1MIB + BLOCK_MAX + 64);
     for (let i = 0; i < src.length; i++) src[i] = (Math.imul(i + 3, 1103515245) >>> 24) & 0xff;
     src.set(src.subarray(WINDOW_1MIB - 32, WINDOW_1MIB), WINDOW_1MIB + BLOCK_MAX);
-    const streamed = collectPush(CompressFast, src, BLOCK_MAX);
-    const oneshot = compressFast(src);
+    const streamed = collectPush(Compress, src, BLOCK_MAX);
+    const oneshot = compress(src);
     assert.deepEqual(decompress(streamed), src);
     assert.ok(
       streamed.length <= oneshot.length + 24,
@@ -472,7 +466,7 @@ describe("compressFast / compressStrong streams", () => {
 
   test("last-chunk final and empty-final produce the same frame", () => {
     const src = payload(50_000);
-    for (const Ctor of [CompressFast, CompressStrong]) {
+    for (const Ctor of [Compress]) {
       const viaLast = collectPush(Ctor, src, src.length);
       const parts: Array<Uint8Array> = [];
       const enc = new Ctor((data: Uint8Array) => {
@@ -487,7 +481,7 @@ describe("compressFast / compressStrong streams", () => {
   test("empty non-final pushes do not change the frame", () => {
     const src = payload(20_000);
     const parts: Array<Uint8Array> = [];
-    const enc = new CompressFast((data: Uint8Array) => {
+    const enc = new Compress((data: Uint8Array) => {
       if (data.length > 0) parts.push(data.slice());
     });
     enc.push(new Uint8Array(0));
@@ -500,7 +494,7 @@ describe("compressFast / compressStrong streams", () => {
   test("ondata can be bound after construct", () => {
     const src = payload(8_000);
     const parts: Array<Uint8Array> = [];
-    const enc = new CompressStrong();
+    const enc = new Compress();
     enc.ondata = (data) => {
       if (data.length > 0) parts.push(data.slice());
     };
@@ -520,14 +514,13 @@ describe("compressFast / compressStrong streams", () => {
       ["incompressible", random],
     ];
     for (const [label, src] of cases) {
-      assertStreamingFrame(collectPush(CompressFast, src, 64), src, `Fast ${label}`);
-      assertStreamingFrame(collectPush(CompressStrong, src, 64), src, `Strong ${label}`);
+      assertStreamingFrame(collectPush(Compress, src, 64), src, `stream ${label}`);
     }
   });
 
   test("Strong streaming still emits Huffman literals", () => {
     const src = huffmanLiteralsPayload(800);
-    const frame = collectPush(CompressStrong, src, 200);
+    const frame = collectPush(Compress, src, 200);
     const litTypes = compressedBlockLiteralTypes(frame);
     assert.ok(litTypes.includes(2), `expected Huffman type 2, got ${JSON.stringify(litTypes)}`);
     assertStreamingFrame(frame, src, "Strong Huffman stream");
@@ -535,7 +528,7 @@ describe("compressFast / compressStrong streams", () => {
 
   test("a flipped streaming digest is ChecksumMismatch on every decode path", async () => {
     const src = payload(30_000);
-    const frame = collectPush(CompressFast, src, 4096);
+    const frame = collectPush(Compress, src, 4096);
     assert.equal(hasChecksumFlag(frame), true);
     const bad = frame.slice();
     const last = bad.length - 1;
@@ -549,21 +542,20 @@ describe("compressFast / compressStrong streams", () => {
   });
 
   test("TransformStream empty and 1-byte chunks match push", async () => {
-    const empty = await runCompressStream(compressFastStream, new Uint8Array(0), 8);
-    assertStreamingFrame(empty, new Uint8Array(0), "Fast stream empty");
+    const empty = await runCompressStream(compressStream, new Uint8Array(0), 8);
+    assertStreamingFrame(empty, new Uint8Array(0), "stream empty");
     const src = payload(6_000);
-    const viaPush = collectPush(CompressStrong, src, 1);
-    const viaStream = await runCompressStream(compressStrongStream, src, 1);
+    const viaPush = collectPush(Compress, src, 1);
+    const viaStream = await runCompressStream(compressStream, src, 1);
     assert.deepEqual(viaStream, viaPush);
-    assertStreamingFrame(viaStream, src, "Strong 1-byte TransformStream");
+    assertStreamingFrame(viaStream, src, "1-byte TransformStream");
   });
 
   test("pipeThrough compress then decompress recovers the payload", async () => {
     const src = payload(80_000);
-    assert.deepEqual(await pipeEncodeDecode(compressFastStream, src, 777), src);
-    assert.deepEqual(await pipeEncodeDecode(compressStrongStream, src, 777), src);
+    assert.deepEqual(await pipeEncodeDecode(compressStream, src, 777), src);
     assert.deepEqual(
-      await pipeEncodeDecode(compressFastStream, new Uint8Array(0), 8),
+      await pipeEncodeDecode(compressStream, new Uint8Array(0), 8),
       new Uint8Array(0),
     );
   });
@@ -572,30 +564,15 @@ describe("compressFast / compressStrong streams", () => {
 describe("one-shot framing is unchanged", () => {
   test("one-shot still writes FCS + checksum; streaming still omits FCS", () => {
     const src = payload(40_000);
-    for (const [name, frame] of [
-      ["Fast", compressFast(src)],
-      ["Strong", compressStrong(src)],
-      ["Ultra", compressUltra(src)],
-    ] as const) {
-      assert.equal(hasFcs(frame), true, `${name} one-shot FCS`);
-      assert.equal(hasChecksumFlag(frame), true, `${name} one-shot checksum`);
-      assert.deepEqual(decompress(frame), src, `${name} one-shot round-trip`);
-    }
-    for (const [name, Ctor] of [
-      ["Fast", CompressFast],
-      ["Strong", CompressStrong],
-    ] as const) {
-      const frame = collectPush(Ctor, src, 4096);
-      assert.equal(hasFcs(frame), false, `${name} stream FCS`);
-      assert.equal(hasChecksumFlag(frame), true, `${name} stream checksum`);
-      assert.deepEqual(decompress(frame), src, `${name} stream via one-shot decode`);
-    }
-  });
+    const frame = compress(src);
+    assert.equal(hasFcs(frame), true, "one-shot FCS");
+    assert.equal(hasChecksumFlag(frame), true, "one-shot checksum");
+    assert.deepEqual(decompress(frame), src, "one-shot round-trip");
 
-  test("Ultra has no streaming export", () => {
-    assert.equal("CompressUltra" in compressUltraMod, false);
-    assert.equal("compressUltraStream" in compressUltraMod, false);
-    assert.equal(typeof compressUltra, "function");
+    const streamed = collectPush(Compress, src, 4096);
+    assert.equal(hasFcs(streamed), false, "stream FCS");
+    assert.equal(hasChecksumFlag(streamed), true, "stream checksum");
+    assert.deepEqual(decompress(streamed), src, "stream via one-shot decode");
   });
 });
 

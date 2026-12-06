@@ -1,15 +1,20 @@
 {
   "name": "wzstd",
   "version": "0.1.0",
-  "description": "Pure TypeScript Zstandard codec: ~6 KB gzipped decoder, no native or WASM dependency, checksums verified by default.",
+  "description": "Pure TypeScript Zstandard (zstd) codec: ~6.5 KB gzipped decoder, one tuned encoder (~8.8 KB gzipped), streaming both ways, zero native/WASM deps, checksums verified by default.",
   "keywords": [
+    "browser",
+    "cloudflare-workers",
     "compress",
     "compression",
     "decompress",
     "decompression",
+    "edge",
     "esm",
     "tanstack-intent",
     "typescript",
+    "web-streams",
+    "zero-dependency",
     "zstandard",
     "zstd"
   ],
@@ -27,7 +32,9 @@
     "dist",
     "skills",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md"
   ],
   "type": "module",
   "sideEffects": false,
@@ -38,20 +45,10 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./compressFast": {
-      "types": "./dist/compressFast.d.ts",
-      "import": "./dist/compressFast.js",
-      "default": "./dist/compressFast.js"
-    },
-    "./compressStrong": {
-      "types": "./dist/compressStrong.d.ts",
-      "import": "./dist/compressStrong.js",
-      "default": "./dist/compressStrong.js"
-    },
-    "./compressUltra": {
-      "types": "./dist/compressUltra.d.ts",
-      "import": "./dist/compressUltra.js",
-      "default": "./dist/compressUltra.js"
+    "./compress": {
+      "types": "./dist/compress.d.ts",
+      "import": "./dist/compress.js",
+      "default": "./dist/compress.js"
     },
     "./decompress": {
       "types": "./dist/decompress.d.ts",
@@ -62,7 +59,8 @@
       "types": "./dist/decompressStream.d.ts",
       "import": "./dist/decompressStream.js",
       "default": "./dist/decompressStream.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsdown",
@@ -72,8 +70,6 @@
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "format": "pnpm run fmt",
-    "fr": "fr",
-    "fr:audit": "fr --audit",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
     "prepack": "pnpm run build",
@@ -81,26 +77,22 @@
     "test:zrip": "pnpm run build && node --test tests/zrip_cross_test.ts",
     "bench:decode": "pnpm run build && node scripts/bench_decode.ts",
     "bench:encode": "pnpm run build && node scripts/bench_encode.ts",
-    "bench:ab": "pnpm run build && node scripts/ab_encode.ts",
     "bench:ab-decode": "pnpm run build && node scripts/ab_decode.ts",
-    "bench:match-stats": "pnpm run build && node scripts/match_stats.ts",
     "bench:profile-corpus": "node scripts/profile_corpus.ts",
     "bench:summary": "pnpm run build && node scripts/bench_summary.ts",
     "bench:check": "pnpm run build && node scripts/bench_check.ts",
-    "bench:ultra-levers": "pnpm run build && node scripts/ultra_lever_sweep.ts",
     "typecheck": "pnpm run lint",
     "fuzz": "pnpm run build && node scripts/fuzz.ts"
   },
   "devDependencies": {
-    "@chenglou/freerange": "^0.0.4",
-    "@paddor/zrip": "npm:@jsr/paddor__zrip@^0.5.3",
-    "@types/node": "^24.13.3",
+    "@paddor/zrip": "npm:@jsr/paddor__zrip@^0.5.33",
+    "@types/node": "^24.19.4",
     "fflate": "^0.8.3",
     "fzstd": "^0.1.1",
-    "oxfmt": "^0.74.0",
-    "oxlint": "^1.89.0",
-    "oxlint-tsgolint": "^7.0.2005",
-    "tsdown": "^0.23.2",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "tsdown": "^0.23.8",
     "typescript": "7.1.0-beta"
   },
   "engines": {

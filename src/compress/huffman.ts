@@ -7,7 +7,7 @@
  * raw/RLE.
  */
 
-import { encodeReverseBitstream, ReverseBitWriter } from "./bitstream.js";
+import { encodeReverseBitstream } from "./bitstream.js";
 import { chooseTableLog, normalizeCounts, writeTableDescription } from "./fse-tables.js";
 import { buildFseDecodeTable, buildStatePath } from "./fse.js";
 
@@ -128,6 +128,7 @@ function buildLimitedDepths(freq: Uint32Array): { depths: Uint8Array; maxDepth: 
 export function buildHuffmanTable(literals: Uint8Array): {
   weights: Array<number>;
   table: HuffmanTable;
+  exactBits: number;
 } | null {
   if (literals.length < MIN_LITERALS) return null;
   const freq = new Uint32Array(256);
@@ -200,13 +201,19 @@ export function buildHuffmanTable(literals: Uint8Array): {
     ri[bits] = codeStart + span;
   }
 
+  let exactBits = 0;
   for (let s = 0; s <= maxSymbol; s++) {
-    if ((freq[s] ?? 0) > 0 && (codeBySymbol[s] ?? -1) < 0) return null;
+    const f = freq[s] ?? 0;
+    if (f > 0) {
+      if ((codeBySymbol[s] ?? -1) < 0) return null;
+      exactBits += f * (numBitsBySymbol[s] ?? 0);
+    }
   }
 
   return {
     weights,
     table: { maxNumBits: maxDepth, codeBySymbol, numBitsBySymbol },
+    exactBits,
   };
 }
 
@@ -308,28 +315,53 @@ function writeFseWeightHeader(weights: Array<number>): Uint8Array | null {
  * Huffman-code `literals[start..end)` into one reverse bitstream. The decoder
  * walks a stream from its last set bit backwards, so symbols go out in reverse
  * and the end marker lands on top.
+ *
+ * Single-pass, inlined 24-bit accumulator: every code is ≤ 11 bits, so at most
+ * two bytes flush per symbol (no inner loop, no per-byte method call, no
+ * bit-length pre-pass).
  */
 function encodeHuffmanStream(
   table: HuffmanTable,
   literals: Uint8Array,
   start: number,
   end: number,
-  writer: ReverseBitWriter,
-): Uint8Array | null {
-  let bitLength = 1; // end marker
-  for (let i = start; i < end; i++) {
-    const sym = literals[i] ?? 0;
-    const bits = table.numBitsBySymbol[sym] ?? 0;
-    if (bits <= 0 || (table.codeBySymbol[sym] ?? -1) < 0) return null;
-    bitLength += bits;
-  }
-  writer.reset(bitLength);
+): Uint8Array {
+  const count = end - start;
+  const maxBytes = ((count * table.maxNumBits + 8) >>> 3) + 2;
+  const buf = new Uint8Array(maxBytes);
+  const numBits = table.numBitsBySymbol;
+  const codes = table.codeBySymbol;
+  let wp = 0;
+  let bc = 0;
+  let bcnt = 0;
   for (let i = end - 1; i >= start; i--) {
-    const sym = literals[i] ?? 0;
-    writer.writeBits(table.numBitsBySymbol[sym] ?? 0, table.codeBySymbol[sym] ?? 0);
+    const sym = literals[i]!;
+    const n = numBits[sym]!;
+    bc |= codes[sym]! << bcnt;
+    bcnt += n;
+    if (bcnt >= 8) {
+      buf[wp++] = bc & 0xff;
+      bc >>>= 8;
+      bcnt -= 8;
+      if (bcnt >= 8) {
+        buf[wp++] = bc & 0xff;
+        bc >>>= 8;
+        bcnt -= 8;
+      }
+    }
   }
-  writer.writeBits(1, 1);
-  return writer.finish();
+  // End marker bit (1).
+  bc |= 1 << bcnt;
+  bcnt += 1;
+  if (bcnt >= 8) {
+    buf[wp++] = bc & 0xff;
+    bc >>>= 8;
+    bcnt -= 8;
+  }
+  if (bcnt > 0) {
+    buf[wp++] = bc & 0xff;
+  }
+  return buf.subarray(0, wp);
 }
 
 /** Bytes a raw literals section would take for `size` literals. */
@@ -431,13 +463,22 @@ export function tryEncodeHuffmanLiterals(literals: Uint8Array): Uint8Array | nul
   const fse = writeFseWeightHeader(built.weights);
   const tree = direct && (!fse || direct.length <= fse.length) ? direct : (fse ?? null);
   if (!tree) return null;
-  const writer = new ReverseBitWriter();
+
+  const rawSize = rawLiteralsSize(regenSize);
+  // Strict lower bound on total Huffman section bytes: 3-byte min header +
+  // weight header + jump table (for >1023 literals) + stream bits + end markers.
+  // Bails out before encoding 4×32 KiB bitstreams on incompressible literals.
+  const minStreams = regenSize > 0x3ff ? 4 : 1;
+  const minHeader = regenSize > 0x3ff ? (regenSize > 0x3fff ? 5 : 4) : 3;
+  const minJump = regenSize > 0x3ff ? JUMP_TABLE_SIZE : 0;
+  const minCompressedBytes = tree.length + minJump + ((built.exactBits + minStreams) >>> 3);
+  if (minHeader + minCompressedBytes >= rawSize) return null;
 
   // One stream skips the 6-byte jump table, so try it whenever it can fit.
   let out: Uint8Array | null = null;
   if (regenSize <= 0x3ff) {
-    const single = encodeHuffmanStream(built.table, literals, 0, regenSize, writer);
-    if (single) out = packCompressedLiterals(regenSize, false, tree, [single]);
+    const single = encodeHuffmanStream(built.table, literals, 0, regenSize);
+    out = packCompressedLiterals(regenSize, false, tree, [single]);
   }
 
   if (!out) {
@@ -445,17 +486,15 @@ export function tryEncodeHuffmanLiterals(literals: Uint8Array): Uint8Array | nul
     // segments of ceil(regen/4), then whatever is left.
     const segment = (regenSize + 3) >>> 2;
     if (regenSize - 3 * segment < 1) return null;
-    const streams: Array<Uint8Array> = [];
-    for (let i = 0; i < 4; i++) {
-      const start = i * segment;
-      const end = i === 3 ? regenSize : start + segment;
-      const stream = encodeHuffmanStream(built.table, literals, start, end, writer);
-      if (!stream) return null;
-      streams.push(stream);
-    }
+    const streams: Array<Uint8Array> = [
+      encodeHuffmanStream(built.table, literals, 0, segment),
+      encodeHuffmanStream(built.table, literals, segment, segment * 2),
+      encodeHuffmanStream(built.table, literals, segment * 2, segment * 3),
+      encodeHuffmanStream(built.table, literals, segment * 3, regenSize),
+    ];
     out = packCompressedLiterals(regenSize, true, tree, streams);
   }
 
-  if (!out || out.length >= rawLiteralsSize(regenSize)) return null;
+  if (!out || out.length >= rawSize) return null;
   return out;
 }

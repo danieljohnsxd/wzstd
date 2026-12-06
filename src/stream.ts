@@ -41,10 +41,9 @@ export {
  * const plain = res.body.pipeThrough(decompressStream());
  * ```
  *
- * Fast and Strong have compress counterparts (`compressFastStream`,
- * `compressStrongStream`) on their own modules. Ultra stays one-shot. Those
- * factories emit real blocks as input arrives — they are not buffer-until-flush
- * wrappers around the one-shot encoders.
+ * The compress counterpart (`compressStream`) lives on `wzstd/compress` and
+ * emits real 128 KiB blocks as input arrives — it is not a buffer-until-flush
+ * wrapper around the one-shot encoder.
  *
  * @param opts Decode options; see {@link ZstdDecodeOptions}. Content checksums
  *             are verified unless an explicit `{ checksum: false }` says

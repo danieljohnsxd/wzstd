@@ -30,8 +30,8 @@ coordinates that reproduce it) and the runtime you observed it on.
     decoder limit) are rejected. A declared window never drives an
     allocation before data arrives; a declared content size is preallocated
     only up to `maxSize` and to what the input could possibly regenerate.
-- The encoders — output that a conforming zstd decoder (`zstd` CLI,
-  `node:zlib`) rejects or decodes to different bytes. Encoders take trusted
+- The encoder — output that a conforming zstd decoder (`zstd` CLI,
+  `node:zlib`) rejects or decodes to different bytes. The encoder takes trusted
   input; slow encodes of adversarial input are not a vulnerability.
 
 Out of scope: anything that requires `{ checksum: false }` or

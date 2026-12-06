@@ -212,6 +212,14 @@ const rb = (d: Uint8Array, b: number, n: number): number => {
 const b4 = (d: Uint8Array, b: number): number =>
   (at(d, b) | (at(d, b + 1) << 8) | (at(d, b + 2) << 16) | (at(d, b + 3) << 24)) >>> 0;
 
+/** Runtime guard for untyped JS callers (handles Buffer and cross-realm Uint8Array). */
+const isU8 = (v: unknown): v is Uint8Array =>
+  v instanceof u8 || Object.prototype.toString.call(v) === "[object Uint8Array]";
+
+const assertU8 = (v: unknown, name = "input"): void => {
+  if (!isU8(v)) throw new TypeError(`${name} must be a Uint8Array`);
+};
+
 // read Zstandard frame header
 const rzfh = (dat: Uint8Array, w?: Uint8Array | 1, cap = 0): number | DZstdState => {
   const n3 = at(dat, 0) | (at(dat, 1) << 8) | (at(dat, 2) << 16);
@@ -233,11 +241,11 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1, cap = 0): number | DZstdState
     bt += db;
     // Dictionary frames are not supported — fail closed rather than
     // producing silent wrong output without dictionary contents.
-    if (di) err(0);
+    if (di) err(0, "dictionary frames are not supported");
     // frame size bytes
     const fsb = fcf ? 1 << fcf : ss;
-    // frame source size
-    const fss = rb(dat, bt, fsb) + (fcf == 1 ? 256 : 0);
+    // frame source size (-1 when absent; 0 means explicitly zero bytes)
+    const fss = fsb ? rb(dat, bt, fsb) + (fcf == 1 ? 256 : 0) : -1;
     // window size
     let ws = fss;
     if (!ss) {
@@ -260,7 +268,9 @@ const rzfh = (dat: Uint8Array, w?: Uint8Array | 1, cap = 0): number | DZstdState
     // Streaming starts small and grows toward the declared window as data
     // actually arrives — a frame may declare a window far larger than it ever
     // uses, and allocating it up front let a 27-byte frame reserve 129 MiB.
-    const buf = new u8((w == 1 ? (fss <= cap ? fss : 0) : w ? 0 : Math.min(ws, mbs * 2)) + 12);
+    const buf = new u8(
+      (w == 1 ? (fss >= 0 && fss <= cap ? fss : 0) : w ? 0 : Math.min(ws, mbs * 2)) + 12,
+    );
     ((buf[0] = 1), (buf[4] = 4), (buf[8] = 8));
     return {
       b: bt + fsb,
@@ -302,12 +312,8 @@ const MAX_LL = 35,
 /** The three sequence bounds in the order the table triple is held: ML, OF, LL. */
 const MSV = [MAX_ML, MAX_OF, MAX_LL];
 
-// most significant bit for nonzero
-const msb = (val: number): number => {
-  let bits = 0;
-  for (; 1 << bits <= val; ++bits);
-  return bits - 1;
-};
+// most significant bit for nonzero (-1 for 0)
+const msb = (val: number): number => 31 - Math.clz32(val);
 
 /**
  * Read a finite state entropy table description.
@@ -372,6 +378,7 @@ const rfse = (dat: Uint8Array, bt: number, mal: number, mxs: number): [number, F
         re = ((at(dat, rbt) | (at(dat, rbt + 1) << 8)) >> (tpos & 7)) & 3;
         tpos += 2;
         sym += re;
+        if (sym > mxs) err(0);
       } while (re == 3);
     }
   }
@@ -436,6 +443,7 @@ const rhu = (dat: Uint8Array, bt: number): [number, HDT] => {
     // end byte, fse decode table
     const [ebt, fdt] = rfse(dat, bt + 1, 6, MAX_HW);
     bt += hb;
+    if (ebt > bt) err(0);
     const epos = ebt << 3;
     // last byte
     const lb = at(dat, bt);
@@ -451,14 +459,18 @@ const rhu = (dat: Uint8Array, bt: number): [number, HDT] => {
     for (;;) {
       fpos -= btr1;
       if (fpos < epos) break;
+      // Bound weight count inside the loop: a single-symbol FSE weight table
+      // yields btr1 == btr2 == 0, which would otherwise spin forever here.
+      if (++wc > 254) err(0);
       let cbt = fpos >> 3;
       st1 += ((at(dat, cbt) | (at(dat, cbt + 1) << 8)) >> (fpos & 7)) & ((1 << btr1) - 1);
-      hw[++wc] = fdt.s[st1]!;
+      hw[wc] = fdt.s[st1]!;
       fpos -= btr2;
       if (fpos < epos) break;
+      if (++wc > 254) err(0);
       cbt = fpos >> 3;
       st2 += ((at(dat, cbt) | (at(dat, cbt + 1) << 8)) >> (fpos & 7)) & ((1 << btr2) - 1);
-      hw[++wc] = fdt.s[st2]!;
+      hw[wc] = fdt.s[st2]!;
       btr1 = fdt.n[st1]!;
       st1 = fdt.t[st1]!;
       btr2 = fdt.n[st2]!;
@@ -482,8 +494,9 @@ const rhu = (dat: Uint8Array, bt: number): [number, HDT] => {
     if (wt > MAX_HW) err(0);
     wes += wt && 1 << (wt - 1);
   }
-  // max bits
+  // max bits — must be in 1..MAX_HW before allocating the 2^(mb+1) table
   const mb = msb(wes) + 1;
+  if (!wes || mb > MAX_HW) err(0);
   // table size
   const ts = 1 << mb;
   // remaining sum
@@ -643,14 +656,19 @@ const dhu = (dat: Uint8Array, out: Uint8Array, hu: HDT): void => {
 
 // decode huffman stream 4x (sequential by design — sync, zero-dep library)
 const dhu4 = (dat: Uint8Array, out: Uint8Array, hu: HDT): void => {
+  if (dat.length < 6) err(0);
+  const s1 = at(dat, 0) | (at(dat, 1) << 8);
+  const s2 = at(dat, 2) | (at(dat, 3) << 8);
+  const s3 = at(dat, 4) | (at(dat, 5) << 8);
+  if (!s1 || !s2 || !s3 || 6 + s1 + s2 + s3 >= dat.length) err(0);
   let bt = 6;
   const ss = out.length,
     sz1 = (ss + 3) >> 2,
     sz2 = sz1 << 1,
     sz3 = sz1 + sz2;
-  dhu(dat.subarray(bt, (bt += at(dat, 0) | (at(dat, 1) << 8))), out.subarray(0, sz1), hu);
-  dhu(dat.subarray(bt, (bt += at(dat, 2) | (at(dat, 3) << 8))), out.subarray(sz1, sz2), hu);
-  dhu(dat.subarray(bt, (bt += at(dat, 4) | (at(dat, 5) << 8))), out.subarray(sz2, sz3), hu);
+  dhu(dat.subarray(bt, (bt += s1)), out.subarray(0, sz1), hu);
+  dhu(dat.subarray(bt, (bt += s2)), out.subarray(sz1, sz2), hu);
+  dhu(dat.subarray(bt, (bt += s3)), out.subarray(sz2, sz3), hu);
   dhu(dat.subarray(bt), out.subarray(sz3), hu);
 };
 
@@ -727,27 +745,34 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array): Uint8Array | un
     // empty 5-byte compressed blocks cost a 128 KiB allocation each.
     let buf = out ? out.subarray(st.y, st.y + st.m) : (st.k ??= new u8(st.m));
     // starting point for literals
-    if (lss > buf.length) err(0);
+    if (lss > buf.length || bt > ebt) err(0);
     let spl = buf.length - lss;
-    if (lbt == 0) buf.set(dat.subarray(bt, (bt += lss)), spl);
-    else if (lbt == 1) fill(buf, at(dat, bt++), spl);
-    else {
+    if (lbt == 0) {
+      if (bt + lss > ebt) err(0);
+      buf.set(dat.subarray(bt, (bt += lss)), spl);
+    } else if (lbt == 1) {
+      if (bt >= ebt) err(0);
+      fill(buf, at(dat, bt++), spl);
+    } else {
       // huffman table
       let hu = st.h;
       if (lbt == 2) {
+        if (bt >= ebt) err(0);
         const [hudBt, hudTable] = rhu(dat, bt);
         // subtract description length
         lcs += bt - (bt = hudBt);
         st.h = hu = hudTable;
       }
-      if (hu === undefined) err(0);
+      if (hu === undefined || lcs <= 0 || bt + lcs > ebt) err(0);
       (s4 ? dhu4 : dhu)(dat.subarray(bt, (bt += lcs)), buf.subarray(spl), hu);
     }
+    if (bt >= ebt) err(0);
     // num sequences
     let ns = at(dat, bt++);
     if (ns) {
       if (ns == 255) ns = (at(dat, bt++) | (at(dat, bt++) << 8)) + 0x7f00;
       else if (ns > 127) ns = ((ns - 128) << 8) | at(dat, bt++);
+      if (bt >= ebt) err(0);
       // symbol compression modes
       const scm = at(dat, bt++);
       if (scm & 3) err(0);
@@ -780,6 +805,7 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array): Uint8Array | un
           dts[i] = row;
         }
       }
+      if (bt >= ebt) err(0);
       const [mlt, oct, llt] = (st.t = dts);
       const lb = at(dat, ebt - 1);
       if (!lb) err(0);
@@ -789,7 +815,10 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array): Uint8Array | un
       // getUint32 can exceed 2^31 and `>>` would sign-extend.
       const dv = view(dat);
       let spos = (ebt << 3) - 8 + msb(lb) - llt.b,
-        oubt = 0;
+        oubt = 0,
+        lbtr = 0,
+        mbtr = 0,
+        obtr = 0;
       let lst = (r32(dv, spos >> 3) >>> (spos & 7)) & ((1 << llt.b) - 1);
       spos -= oct.b;
       let ost = (r32(dv, spos >> 3) >>> (spos & 7)) & ((1 << oct.b) - 1);
@@ -797,11 +826,11 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array): Uint8Array | un
       let mst = (r32(dv, spos >> 3) >>> (spos & 7)) & ((1 << mlt.b) - 1);
       for (++ns; --ns;) {
         const llc = llt.s[lst]!;
-        const lbtr = llt.n[lst]!;
+        lbtr = llt.n[lst]!;
         const mlc = mlt.s[mst]!;
-        const mbtr = mlt.n[mst]!;
+        mbtr = mlt.n[mst]!;
         const ofc = oct.s[ost]!;
-        const obtr = oct.n[ost]!;
+        obtr = oct.n[ost]!;
 
         const ofp = 1 << ofc;
         spos -= ofc;
@@ -902,6 +931,9 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array): Uint8Array | un
         }
         oubt += ml;
       }
+      // On the final sequence the loop still subtracts the unused FSE state
+      // update bits; adding them back must land cleanly at the bitstream start.
+      if (spos + lbtr + mbtr + obtr != bt << 3) err(0);
       if (oubt != spl) {
         const rem = buf.length - spl;
         if (rem >= 16) cpw(buf, oubt, spl, buf.length);
@@ -918,18 +950,21 @@ const rzb = (dat: Uint8Array, st: DZstdState, out?: Uint8Array): Uint8Array | un
         need(out, st.y, oubt);
         st.y += oubt;
       } else buf = slc(buf, 0, oubt);
-    } else if (out) {
-      need(out, st.y, lss);
-      st.y += lss;
-      if (spl) {
-        if (lss >= 16) cpw(buf, 0, spl, spl + lss);
-        else {
-          for (let i = 0; i < lss; ++i) {
-            buf[i] = buf[spl + i]!;
+    } else {
+      if (bt != ebt) err(0);
+      if (out) {
+        need(out, st.y, lss);
+        st.y += lss;
+        if (spl) {
+          if (lss >= 16) cpw(buf, 0, spl, spl + lss);
+          else {
+            for (let i = 0; i < lss; ++i) {
+              buf[i] = buf[spl + i]!;
+            }
           }
         }
-      }
-    } else buf = slc(buf, spl);
+      } else buf = slc(buf, spl);
+    }
     st.b = ebt;
     return buf;
   }
@@ -1058,6 +1093,7 @@ const maxSizeOf = (o?: ZstdDecodeOptions): number => {
  * @returns The decompressed data (the same `opts.out` when one was provided)
  */
 export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Array {
+  assertU8(dat, "data");
   // Second argument is always an options bag. A bare TypedArray here is a
   // misuse — TypeScript rejects it, and untyped JS would otherwise treat it
   // as an empty bag, allocate a new buffer, and ignore the caller's.
@@ -1067,6 +1103,7 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
     );
   }
   const buf = opts?.out;
+  if (buf !== undefined) assertU8(buf, "opts.out");
   const ck = wantsChecksum(opts);
   const lim = maxSizeOf(opts);
   // Establish the wide-read invariant once for the whole input. Every later
@@ -1091,17 +1128,17 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
       const rm = lim - tot;
       const st = rzfh(dat, nb || buf, Math.min(rm, dat.length * MAX_RATIO));
       if (typeof st == "object") {
-        if (st.u > rm) err(7);
+        if (st.u >= 0 && st.u > rm) err(7);
         // Known FCS + caller buffer: fail closed if too small.
-        if (!nb && st.u > 0) {
+        if (!nb && st.u >= 0) {
           if (buf === undefined) err(0);
-          if (buf.length < st.u) err(0);
+          if (buf.length < st.u) err(0, "output buffer too small");
         }
         // This frame's output buffer, and whether it grows as blocks arrive.
         let ob: Uint8Array,
           gr = 0;
         if (nb) {
-          if (st.u > 0 && st.w.length == st.u) {
+          if (st.u >= 0 && st.w.length == st.u) {
             // Content size known: rzfh sized the frame buffer exactly.
             bufs.push((ob = st.w));
             ol += st.u;
@@ -1119,7 +1156,7 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
         } else {
           if (buf === undefined) err(0);
           // Caller buffer is single-frame only; multi-frame would overwrite from y=0.
-          if (bufs.length) err(0);
+          if (bufs.length) err(0, "multi-frame input is not supported with opts.out");
           bufs.push((ob = buf));
           st.e = 0;
         }
@@ -1132,7 +1169,7 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
           // Doubling stops at the budget: a block may still need `st.m` past
           // `st.y`, but never more, and output past the budget throws below.
           if (gr && st.y + st.m > ob.length) {
-            const nx = new u8(Math.max(Math.min(ob.length << 1, rm), st.y + st.m));
+            const nx = new u8(Math.max(Math.min(ob.length * 2, rm), st.y + st.m));
             nx.set(ob.subarray(0, st.y));
             st.w = ob = nx;
           }
@@ -1148,7 +1185,7 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
           ol += st.y;
         }
         // Verify frame content size when the header advertised one.
-        if (st.u > 0 && st.y != st.u) err(0);
+        if (st.u >= 0 && st.y != st.u) err(0);
         tot += st.y;
         // Content checksum (when flagged): 4 bytes holding the low half of
         // XXH64 over this frame's output. Without this a damaged frame
@@ -1161,7 +1198,10 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
         if (st.c && st.b + 4 > dat.length) err(5);
         if (hs && hs.digest32() !== b4(dat, st.b)) err(6);
         bt = st.b + st.c * 4;
-      } else bt = st;
+      } else {
+        if (st > dat.length) err(5);
+        bt = st;
+      }
       dat = dat.subarray(bt);
     }
   } catch (e) {
@@ -1239,144 +1279,150 @@ export class Decompress {
    * @param final Whether or not this is the last chunk in the stream
    */
   push(chunk: Uint8Array, final?: boolean): void {
-    // Same wide-read invariant as one-shot decompress. Buffered remainders are
-    // subarrays of an already-padded chunk, or come back through `cct`, which
-    // allocates — either way this only copies a chunk that ends flush against
-    // its own ArrayBuffer.
+    assertU8(chunk, "chunk");
+    // Same wide-read invariant as one-shot decompress. Established once per
+    // push call (and re-established after `cct`, which allocates); subsequent
+    // frames in the same chunk slice via `subarray` in a loop rather than
+    // recursing, preventing stack overflow and O(n²) copies on many small or
+    // skippable frames.
     chunk = pad(chunk);
-    if (typeof this.s == "number") {
-      const sub = Math.min(chunk.length, this.s);
-      // These skipped bytes are the checksum when a digest is pending. They
-      // can straddle pushes, so collect them before dropping them.
-      if (this.hs) {
-        for (let i = 0; i < sub && this.ckn < 4; i++) {
-          this.ck[this.ckn++] = at(chunk, i);
+    for (;;) {
+      if (typeof this.s == "number") {
+        const sub = Math.min(chunk.length, this.s);
+        // These skipped bytes are the checksum when a digest is pending. They
+        // can straddle pushes, so collect them before dropping them.
+        if (this.hs) {
+          for (let i = 0; i < sub && this.ckn < 4; i++) {
+            this.ck[this.ckn++] = at(chunk, i);
+          }
+          if (this.ckn == 4) {
+            const want = b4(this.ck, 0);
+            const got = this.hs.digest32();
+            ((this.hs = null), (this.ckn = 0));
+            if (got !== want) err(6);
+          }
         }
-        if (this.ckn == 4) {
-          const want = b4(this.ck, 0);
-          const got = this.hs.digest32();
-          ((this.hs = null), (this.ckn = 0));
-          if (got !== want) err(6);
-        }
+        chunk = chunk.subarray(sub);
+        this.s -= sub;
       }
-      chunk = chunk.subarray(sub);
-      this.s -= sub;
-    }
-    const sl = chunk.length;
-    const ncs = sl + this.l;
-    if (!this.s) {
-      if (final) {
-        if (!ncs) {
-          this.ondata(new u8(0), true);
+      const sl = chunk.length;
+      const ncs = sl + this.l;
+      if (!this.s) {
+        if (final) {
+          if (!ncs) {
+            this.ondata(new u8(0), true);
+            return;
+          }
+          // min for frame + one block
+          if (ncs < 5) err(5);
+        } else if (ncs < 18) {
+          this.c.push(chunk);
+          this.l = ncs;
           return;
         }
-        // min for frame + one block
-        if (ncs < 5) err(5);
-      } else if (ncs < 18) {
-        this.c.push(chunk);
-        this.l = ncs;
-        return;
+        if (this.l) {
+          this.c.push(chunk);
+          // cct allocates an exact-sized buffer, so re-establish the slack.
+          chunk = pad(cct(this.c, ncs));
+          this.c = [];
+          this.l = 0;
+        }
+        if (typeof (this.s = rzfh(chunk)) == "number") {
+          continue;
+        }
+        this.p = 0;
+        // A declared content size past the remaining budget fails before any
+        // block is decoded.
+        if (this.s.u >= 0 && this.s.u > this.x - this.t) err(7);
+        // One digest per frame, started only when that frame carries a checksum
+        // and the caller did not opt out.
+        this.hs = this.s.c && this.v ? new Xxh64() : null;
       }
-      if (this.l) {
-        this.c.push(chunk);
-        // cct allocates an exact-sized buffer, so re-establish the slack.
-        chunk = pad(cct(this.c, ncs));
-        this.c = [];
-        this.l = 0;
-      }
-      if (typeof (this.s = rzfh(chunk)) == "number") {
-        this.push(chunk, final);
-        return;
-      }
-      this.p = 0;
-      // A declared content size past the remaining budget fails before any
-      // block is decoded.
-      if (this.s.u > this.x - this.t) err(7);
-      // One digest per frame, started only when that frame carries a checksum
-      // and the caller did not opt out.
-      this.hs = this.s.c && this.v ? new Xxh64() : null;
-    }
-    if (typeof this.s != "number") {
-      const st = this.s;
-      if (ncs < (this.z || 3)) {
-        if (final) err(5);
-        this.c.push(chunk);
-        this.l = ncs;
-        return;
-      }
-      if (this.l) {
-        this.c.push(chunk);
-        // cct allocates an exact-sized buffer, so re-establish the slack.
-        chunk = pad(cct(this.c, ncs));
-        this.c = [];
-        this.l = 0;
-      }
-      if (
-        !this.z &&
-        ncs <
-          (this.z =
-            at(chunk, st.b) & 2
-              ? 4
-              : 3 +
-                ((at(chunk, st.b) >> 3) | (at(chunk, st.b + 1) << 5) | (at(chunk, st.b + 2) << 13)))
-      ) {
-        if (final) err(5);
-        this.c.push(chunk);
-        this.l = ncs;
-        return;
-      }
-      this.z = 0;
-      // Same corrupt-input guard as one-shot decompress.
-      try {
-        for (;;) {
-          const blk = rzb(chunk, st);
-          if (!blk) {
-            if (final) err(5);
-            const adc = chunk.subarray(st.b);
-            st.b = 0;
-            (this.c.push(adc), (this.l += adc.length));
-            return;
-          }
-          // Throw before emitting, so the sink never sees output past the cap.
-          if (blk.length > this.x - this.t) err(7);
-          this.t += blk.length;
-          this.p += blk.length;
-          if (this.hs) this.hs.update(blk);
-          this.ondata(blk, false);
-          // Grow toward `window + 8 blocks` while the frame is still
-          // smaller than its declared window; past that, compact instead,
-          // keeping the last `g` bytes as history. Compacting per block
-          // would be O(window) each time, which is what made level-19
-          // streaming decode 0.22x of one-shot.
-          const cap = st.g + st.m * 8;
-          if (st.e + blk.length > st.w.length) {
-            if (st.e + blk.length <= cap) {
-              const nw = new u8(Math.min(cap, Math.max(st.w.length * 2, st.e + blk.length)));
-              nw.set(st.w.subarray(0, st.e));
-              st.w = nw;
-            } else {
-              cpw(st.w, 0, st.e - st.g, st.e);
-              st.e = st.g;
+      if (typeof this.s != "number") {
+        const st = this.s;
+        if (ncs < (this.z || 3)) {
+          if (final) err(5);
+          this.c.push(chunk);
+          this.l = ncs;
+          return;
+        }
+        if (this.l) {
+          this.c.push(chunk);
+          // cct allocates an exact-sized buffer, so re-establish the slack.
+          chunk = pad(cct(this.c, ncs));
+          this.c = [];
+          this.l = 0;
+        }
+        if (
+          !this.z &&
+          ncs <
+            (this.z =
+              at(chunk, st.b) & 2
+                ? 4
+                : 3 +
+                  ((at(chunk, st.b) >> 3) |
+                    (at(chunk, st.b + 1) << 5) |
+                    (at(chunk, st.b + 2) << 13)))
+        ) {
+          if (final) err(5);
+          this.c.push(chunk);
+          this.l = ncs;
+          return;
+        }
+        this.z = 0;
+        // Same corrupt-input guard as one-shot decompress.
+        try {
+          for (;;) {
+            const blk = rzb(chunk, st);
+            if (!blk) {
+              if (final) err(5);
+              const adc = chunk.subarray(st.b);
+              st.b = 0;
+              (this.c.push(adc), (this.l += adc.length));
+              return;
+            }
+            // Throw before emitting, so the sink never sees output past the cap.
+            if (blk.length > this.x - this.t) err(7);
+            this.t += blk.length;
+            this.p += blk.length;
+            if (this.hs) this.hs.update(blk);
+            this.ondata(blk, false);
+            // Grow toward `window + 8 blocks` while the frame is still
+            // smaller than its declared window; past that, compact instead,
+            // keeping the last `g` bytes as history. Compacting per block
+            // would be O(window) each time, which is what made level-19
+            // streaming decode 0.22x of one-shot.
+            const cap = st.g + st.m * 8;
+            if (st.e + blk.length > st.w.length) {
+              if (st.e + blk.length <= cap) {
+                const nw = new u8(Math.min(cap, Math.max(st.w.length * 2, st.e + blk.length)));
+                nw.set(st.w.subarray(0, st.e));
+                st.w = nw;
+              } else {
+                cpw(st.w, 0, st.e - st.g, st.e);
+                st.e = st.g;
+              }
+            }
+            st.w.set(blk, st.e);
+            st.e += blk.length;
+            if (st.l) {
+              if (st.u >= 0 && this.p != st.u) err(0);
+              this.p = 0;
+              chunk = chunk.subarray(st.b);
+              // Content checksum (when flagged): the next 4 input bytes.
+              // Validated in the `typeof this.s == "number"` branch when
+              // `this.hs` is set; merely consumed when verification is off.
+              this.s = st.c * 4;
+              break;
             }
           }
-          st.w.set(blk, st.e);
-          st.e += blk.length;
-          if (st.l) {
-            if (st.u > 0 && this.p != st.u) err(0);
-            this.p = 0;
-            const rest = chunk.subarray(st.b);
-            // Content checksum (when flagged): the next 4 input bytes.
-            // Validated in the `typeof this.s == "number"` branch when
-            // `this.hs` is set; merely consumed when verification is off.
-            this.s = st.c * 4;
-            this.push(rest, final);
-            return;
-          }
+        } catch (e) {
+          if (e instanceof RangeError) err(0);
+          throw e;
         }
-      } catch (e) {
-        if (e instanceof RangeError) err(0);
-        throw e;
-      }
-    } else if (final) err(5);
+        continue;
+      } else if (final) err(5);
+      return;
+    }
   }
 }

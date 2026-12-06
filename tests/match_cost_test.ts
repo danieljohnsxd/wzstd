@@ -7,8 +7,7 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { decompress as zripDecompress } from "@paddor/zrip";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { decompress } from "../dist/decompress.js";
 import { lowEntropy, mixedCorpus } from "./helpers/corpus.ts";
 import { frameHeaderSize } from "./helpers/frame.ts";
@@ -89,7 +88,7 @@ describe("match cost model", () => {
     // distances a sequence costs more bits than the ~3.7 bits/byte the bytes
     // would take as Huffman literals.
     const data = lowEntropy(50_000);
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "low-entropy");
 
     const info = blocks(frame);
@@ -127,7 +126,7 @@ describe("match cost model", () => {
       const r = s % 1000;
       data[i] = r < 700 ? 0x41 : r < 900 ? 0x42 : 0x43 + (r % 20);
     }
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "literals-only");
     assert.ok(
       frame.length < data.length,
@@ -143,33 +142,17 @@ describe("match cost model", () => {
   test("highly repetitive data still takes its matches", () => {
     // The cost model must not suppress genuinely profitable matches.
     const data = new TextEncoder().encode("compress-me-please ".repeat(400));
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "repetitive");
     assert.ok(frame.length < 100, `expected long matches to survive scoring, got ${frame.length}`);
   });
 
-  test("Fast and Strong both round-trip mixed content and shrink it", () => {
-    // Fast prices literals at a flat 8 bits; Strong uses order-0 entropy, so
-    // on some mixed sizes Fast's parse can be smaller. Both must still
-    // round-trip and beat the raw input.
+  test("compress round-trips mixed content and shrinks it", () => {
     for (const n of [1_024, 40_000, 200_000]) {
       const data = mixedCorpus(n);
-      const f1 = compressFast(data);
-      const f3 = compressStrong(data);
-      assertRoundTrips(f1, data, `mixed-${n} L1`);
-      assertRoundTrips(f3, data, `mixed-${n} L3`);
-      assert.ok(f1.length < data.length, `Fast (${f1.length}) should shrink mixed-${n}`);
-      assert.ok(f3.length < data.length, `Strong (${f3.length}) should shrink mixed-${n}`);
+      const frame = compress(data);
+      assertRoundTrips(frame, data, `mixed-${n}`);
+      assert.ok(frame.length < data.length, `compress (${frame.length}) should shrink mixed-${n}`);
     }
-  });
-
-  test("L1 prices literals raw and keeps its greedy parse", () => {
-    // L1 never Huffman-codes literals, so its cost model must value them at 8
-    // bits — pricing them lower would drop matches L1 should still take.
-    const data = mixedCorpus(40_000);
-    const frame = compressFast(data);
-    assertRoundTrips(frame, data, "L1 mixed");
-    const seqs = blocks(frame).reduce((acc, b) => acc + Math.max(0, b.numSequences), 0);
-    assert.ok(seqs > 500, `expected L1 to keep emitting matches, got ${seqs}`);
   });
 });

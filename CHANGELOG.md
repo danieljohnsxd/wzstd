@@ -4,10 +4,9 @@
 
 Initial public release.
 
-- `compressFast`, `compressStrong`, `compressUltra` one-shot encoders on
-  `wzstd/compressFast`, `wzstd/compressStrong`, `wzstd/compressUltra`.
-- Streaming Fast/Strong: `CompressFast` / `compressFastStream`,
-  `CompressStrong` / `compressStrongStream`.
+- `compress`, `Compress`, and `compressStream` on the single `wzstd/compress`
+  subpath (1 MiB window, XXH64 checksum, Huffman literals, custom FSE tables;
+  no tier/level ladder).
 - `decompress`, `Decompress`, `decompressStream` on the root `wzstd` export,
   `wzstd/decompress`, and `wzstd/decompressStream`. Frames from zstd levels
   −8 through 19 are in the tested band; 20–22 decode as well.
@@ -17,10 +16,9 @@ Initial public release.
   `decompressStream`. Windows above 128 MiB (libzstd's default limit) throw
   `WindowSizeTooLarge`. Sequences are bounds-checked as they execute, so a
   hostile block cannot burn CPU past its 128 KiB output.
-- `compressUltra` is experimental: kept for research, not recommended.
 - The npm package ships no sourcemaps.
-- The root `wzstd` export is **decode-only**. Encoders are imported from their
-  subpaths; there is no barrel that pulls in every tier.
+- The root `wzstd` export is **decode-only**. The encoder is imported from
+  `wzstd/compress`.
 
 Development:
 

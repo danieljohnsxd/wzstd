@@ -10,8 +10,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { hasZstdCli, zstdCompress } from "../tests/helpers/zstd_cli.ts";
 import { MAIN_CORPUS_NOTE, selectCorpora } from "./helpers/corpora.ts";
 import { createIsolate, num } from "./helpers/isolate.ts";
@@ -22,7 +21,7 @@ const { corpora, values } = selectCorpora({
 });
 const REBUILD = values["rebuild-cache"] === true;
 
-type Shape = "own-Fast" | "own-Strong" | "fast8" | "lvl3";
+type Shape = "own" | "fast8" | "lvl3";
 
 const cli = hasZstdCli();
 if (!cli) console.log("(host zstd CLI absent — fast8 / lvl3 columns skipped)");
@@ -67,16 +66,9 @@ for (const c of corpora) {
     items.push({
       corpus: c.id,
       name: p.name,
-      shape: "own-Fast",
+      shape: "own",
       bytes: raw.length,
-      data: loadOrBuild(c.id, p.name, "own-Fast", () => compressFast(raw)),
-    });
-    items.push({
-      corpus: c.id,
-      name: p.name,
-      shape: "own-Strong",
-      bytes: raw.length,
-      data: loadOrBuild(c.id, p.name, "own-Strong", () => compressStrong(raw)),
+      data: loadOrBuild(c.id, p.name, "own", () => compress(raw)),
     });
     if (cli) {
       items.push({
@@ -120,9 +112,7 @@ for (let i = 0; i < lvl3Idx.length; i++) {
   fzByItem.set(itemIdx, fz[i] ?? Number.NaN);
 }
 
-const shapes: Array<Shape> = cli
-  ? ["own-Fast", "own-Strong", "fast8", "lvl3"]
-  : ["own-Fast", "own-Strong"];
+const shapes: Array<Shape> = cli ? ["own", "fast8", "lvl3"] : ["own"];
 
 for (const c of corpora) {
   console.log(`\n=== ${c.label} ===`);

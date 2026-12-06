@@ -13,9 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
-import { compressUltra } from "../dist/compressUltra.js";
+import { compress } from "../dist/compress.js";
 import {
   Decompress,
   decompress,
@@ -114,11 +112,7 @@ async function streamTransform(
 describe("frame content checksum (hermetic)", () => {
   test("every frame this encoder produces carries a digest", () => {
     for (const payload of [new Uint8Array(0), text]) {
-      for (const [name, encode] of [
-        ["Fast", compressFast],
-        ["Strong", compressStrong],
-        ["Ultra", compressUltra],
-      ] as const) {
+      for (const [name, encode] of [["compress", compress]] as const) {
         const frame = encode(payload);
         assert.equal(((frame[4] ?? 0) >> 2) & 1, 1, `${name}, n=${payload.length}`);
         // Damaging the digest alone must be caught — the four trailing
@@ -133,7 +127,7 @@ describe("frame content checksum (hermetic)", () => {
   });
 
   test("verification is never skipped by accident — only an explicit false", async () => {
-    const good = compressStrong(text);
+    const good = compress(text);
     const frame = breakDigest(good);
     const mustThrow: Array<[string, ZstdDecodeOptions | undefined]> = [
       ["no options", undefined],
@@ -187,7 +181,7 @@ describe("frame content checksum (hermetic)", () => {
   });
 
   test("opting out turns off the hash, not the decoder's judgement", () => {
-    const frame = compressStrong(text);
+    const frame = compress(text);
     for (let cut = 1; cut <= 4; cut++) {
       const short = frame.subarray(0, frame.length - cut);
       assert.equal(
@@ -204,7 +198,7 @@ describe("frame content checksum (hermetic)", () => {
   });
 
   test("out and checksum compose in one bag", () => {
-    const good = compressStrong(text);
+    const good = compress(text);
     const out = new Uint8Array(text.length);
     assert.deepEqual(decompress(good, { out }), text);
     assert.equal(decompress(good, { out }), out);
@@ -220,8 +214,8 @@ describe("frame content checksum (hermetic)", () => {
   });
 
   test("first-frame digest break rejects multi-frame input", () => {
-    const a = compressStrong(text.subarray(0, 1000));
-    const b = compressStrong(text.subarray(1000, 2000));
+    const a = compress(text.subarray(0, 1000));
+    const b = compress(text.subarray(1000, 2000));
     const joined = new Uint8Array(a.length + b.length);
     joined.set(a, 0);
     joined.set(b, a.length);

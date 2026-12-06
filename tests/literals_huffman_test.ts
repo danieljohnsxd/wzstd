@@ -9,8 +9,7 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { decompress as zripDecompress } from "@paddor/zrip";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { decompress } from "../dist/decompress.js";
 import { multilingualLines, skewedBinary } from "./helpers/corpus.ts";
 import { ensureZrip } from "./helpers/zrip_init.ts";
@@ -208,8 +207,7 @@ describe("Huffman literal sections", () => {
     test(`${shape.name}: round-trips at every size boundary`, () => {
       for (const n of SIZES) {
         const data = shape.make(n);
-        assertRoundTrips(compressFast(data), data, `${shape.name} L1 n=${n}`);
-        assertRoundTrips(compressStrong(data), data, `${shape.name} L3 n=${n}`);
+        assertRoundTrips(compress(data), data, `${shape.name} n=${n}`);
       }
     });
   }
@@ -223,7 +221,7 @@ describe("Huffman literal sections", () => {
     for (let i = 0; i < data.length; i++) {
       data[i] = alphabet.charCodeAt(rnd() % alphabet.length);
     }
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "large-literals");
 
     const sections = literalSections(frame);
@@ -254,7 +252,7 @@ describe("Huffman literal sections", () => {
     for (let i = 0; i < data.length; i++) {
       data[i] = rnd() % 100 < 70 ? 0x61 : 0x62 + (rnd() % 4);
     }
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "small-literals");
     for (const s of literalSections(frame)) {
       if (s.blockType !== 2) continue;
@@ -263,19 +261,6 @@ describe("Huffman literal sections", () => {
         0,
         "literals under the 1023-byte cap should use the single-stream layout",
       );
-    }
-  });
-
-  test("L1 never emits Huffman literals", () => {
-    const rnd = makeRandom(0x5eed);
-    const data = new Uint8Array(60_000);
-    for (let i = 0; i < data.length; i++) {
-      data[i] = rnd() % 100 < 80 ? 0x61 : 0x62 + (rnd() % 3);
-    }
-    const frame = compressFast(data);
-    assertRoundTrips(frame, data, "L1 literals");
-    for (const s of literalSections(frame)) {
-      assert.notEqual(s.blockType, 2, "L1 must stay on raw/RLE literals");
     }
   });
 
@@ -289,7 +274,7 @@ describe("Huffman literal sections", () => {
       for (const b of data) if (b > maxByte) maxByte = b;
       assert.ok(maxByte > 128, "payload should exceed the direct-header limit");
 
-      const frame = compressStrong(data);
+      const frame = compress(data);
       assertRoundTrips(frame, data, `utf8 every=${nonAsciiEvery}`);
       const huffman = literalSections(frame).filter((s) => s.blockType === 2);
       assert.ok(
@@ -305,7 +290,7 @@ describe("Huffman literal sections", () => {
 
   test("full-byte-range binary gets Huffman near its entropy", () => {
     const data = skewedBinary(60_000);
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "skewed-binary");
 
     const freq = new Uint32Array(256);
@@ -330,7 +315,7 @@ describe("Huffman literal sections", () => {
       const r = rnd() % 12;
       data[i] = r < 6 ? 0 : r;
     }
-    const frame = compressStrong(data);
+    const frame = compress(data);
     assertRoundTrips(frame, data, "small-alphabet");
     const huffman = literalSections(frame).filter((s) => s.blockType === 2);
     assert.ok(huffman.length > 0, "expected Huffman literals");
@@ -350,7 +335,7 @@ describe("Huffman literal sections", () => {
       for (let i = 0; i < n; i++) {
         data[i] = rnd() % 10 === 0 ? 0x41 + (rnd() % 26) : 0x61 + (rnd() % 6);
       }
-      const frame = compressStrong(data);
+      const frame = compress(data);
       assertRoundTrips(frame, data, `framing n=${n}`);
       let regenTotal = 0;
       for (const s of literalSections(frame)) {

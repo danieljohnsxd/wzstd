@@ -3,20 +3,92 @@
  * Literals encoding is injected so Fast never imports Huffman.
  */
 
-import { encodeReverseBitstream, ReverseBitWriter } from "./bitstream.js";
 import type { SequenceCodeTable } from "./fse-tables.js";
 import { getPredefinedFseTables, buildStatePath, type FseDecodeTable } from "./fse.js";
 
-export type Sequence = {
-  literalsLength: number;
-  /**
-   * Encoded offset_value:
-   * - 1..3: repeat-offset codes
-   * - ≥4: distance + 3
-   */
-  offset: number;
-  matchLength: number;
+/** Parallel typed arrays holding a block's sequences without per-sequence objects. */
+export type SequenceBuffer = {
+  ll: Uint32Array;
+  ml: Uint32Array;
+  /** Encoded offset_value: 1..3 repeat codes, ≥4 distance + 3. */
+  of: Uint32Array;
+  count: number;
+  // Reusable scratch arrays for `buildSequenceSection` (sized lazily on demand).
+  llCodes: Uint8Array;
+  llExtraN: Uint8Array;
+  llExtraV: Uint32Array;
+  mlCodes: Uint8Array;
+  mlExtraN: Uint8Array;
+  mlExtraV: Uint32Array;
+  ofCodes: Uint8Array;
+  ofExtraN: Uint8Array;
+  ofExtraV: Uint32Array;
+  bsBuf: Uint8Array;
 };
+
+export function createSequenceBuffer(initialCapacity = 2048): SequenceBuffer {
+  return {
+    ll: new Uint32Array(initialCapacity),
+    ml: new Uint32Array(initialCapacity),
+    of: new Uint32Array(initialCapacity),
+    count: 0,
+    llCodes: new Uint8Array(0),
+    llExtraN: new Uint8Array(0),
+    llExtraV: new Uint32Array(0),
+    mlCodes: new Uint8Array(0),
+    mlExtraN: new Uint8Array(0),
+    mlExtraV: new Uint32Array(0),
+    ofCodes: new Uint8Array(0),
+    ofExtraN: new Uint8Array(0),
+    ofExtraV: new Uint32Array(0),
+    bsBuf: new Uint8Array(0),
+  };
+}
+
+function ensurePackScratch(buf: SequenceBuffer, n: number): void {
+  if (buf.llCodes.length < n) {
+    let cap = buf.llCodes.length || 2048;
+    while (cap < n) cap <<= 1;
+    buf.llCodes = new Uint8Array(cap);
+    buf.llExtraN = new Uint8Array(cap);
+    buf.llExtraV = new Uint32Array(cap);
+    buf.mlCodes = new Uint8Array(cap);
+    buf.mlExtraN = new Uint8Array(cap);
+    buf.mlExtraV = new Uint32Array(cap);
+    buf.ofCodes = new Uint8Array(cap);
+    buf.ofExtraN = new Uint8Array(cap);
+    buf.ofExtraV = new Uint32Array(cap);
+  }
+  const needBs = n * 11 + 8;
+  if (buf.bsBuf.length < needBs) {
+    buf.bsBuf = new Uint8Array(needBs);
+  }
+}
+
+export function pushSequence(
+  buf: SequenceBuffer,
+  litLen: number,
+  offset: number,
+  matchLen: number,
+): void {
+  const i = buf.count;
+  if (i >= buf.ll.length) {
+    const nextCap = buf.ll.length << 1;
+    const ll = new Uint32Array(nextCap);
+    const ml = new Uint32Array(nextCap);
+    const of = new Uint32Array(nextCap);
+    ll.set(buf.ll);
+    ml.set(buf.ml);
+    of.set(buf.of);
+    buf.ll = ll;
+    buf.ml = ml;
+    buf.of = of;
+  }
+  buf.ll[i] = litLen;
+  buf.of[i] = offset;
+  buf.ml[i] = matchLen;
+  buf.count = i + 1;
+}
 
 /** Builds a literals section (raw/RLE and optionally Huffman). */
 export type LiteralsEncoder = (literals: Uint8Array) => Uint8Array;
@@ -69,6 +141,38 @@ const ML_BITS = [
   1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
 ] as const;
 
+/** O(1) code lookup for literal lengths 0..127 (covers >99% of sequences). */
+const LL_CODE_LUT = new Uint8Array(128);
+for (let v = 0; v < 128; v++) {
+  if (v <= 15) {
+    LL_CODE_LUT[v] = v;
+  } else {
+    for (let code = 16; code < LL_BASELINE.length; code++) {
+      const base = LL_BASELINE[code]!;
+      if (v >= base && v < base + (1 << LL_BITS[code]!)) {
+        LL_CODE_LUT[v] = code;
+        break;
+      }
+    }
+  }
+}
+
+/** O(1) code lookup for match lengths 0..130 (covers >99% of sequences). */
+const ML_CODE_LUT = new Uint8Array(131);
+for (let v = 3; v < 131; v++) {
+  if (v <= 34) {
+    ML_CODE_LUT[v] = v - 3;
+  } else {
+    for (let code = 32; code < ML_BASELINE.length; code++) {
+      const base = ML_BASELINE[code]!;
+      if (v >= base && v < base + (1 << ML_BITS[code]!)) {
+        ML_CODE_LUT[v] = code;
+        break;
+      }
+    }
+  }
+}
+
 /**
  * Write LL/ML/OF code + extra bits into parallel arrays (no per-seq objects).
  * Returns false only if the offset code exceeds the format max (28).
@@ -93,13 +197,18 @@ function encodeSeqCodes(
     llCodes[i] = litLen;
     llExtraN[i] = 0;
     llExtraV[i] = 0;
+  } else if (litLen < 128) {
+    const code = LL_CODE_LUT[litLen]!;
+    llCodes[i] = code;
+    llExtraN[i] = LL_BITS[code]!;
+    llExtraV[i] = litLen - LL_BASELINE[code]!;
   } else {
     let llCode = 35;
     let llN = 16;
-    let llExtra = Math.max(0, litLen - 65536);
-    for (let code = 16; code < LL_BASELINE.length; code++) {
-      const base = LL_BASELINE[code] ?? 0;
-      const n = LL_BITS[code] ?? 0;
+    let llExtra = litLen > 65536 ? litLen - 65536 : 0;
+    for (let code = 26; code < LL_BASELINE.length; code++) {
+      const base = LL_BASELINE[code]!;
+      const n = LL_BITS[code]!;
       if (litLen >= base && litLen < base + (1 << n)) {
         llCode = code;
         llN = n;
@@ -121,14 +230,18 @@ function encodeSeqCodes(
     mlCodes[i] = matchLen - 3;
     mlExtraN[i] = 0;
     mlExtraV[i] = 0;
+  } else if (matchLen < 131) {
+    const code = ML_CODE_LUT[matchLen]!;
+    mlCodes[i] = code;
+    mlExtraN[i] = ML_BITS[code]!;
+    mlExtraV[i] = matchLen - ML_BASELINE[code]!;
   } else {
     let mlCode = 52;
     let mlN = 16;
-    let mlExtra = Math.max(0, matchLen - 65539);
-    // Code 32+ carry extra bits (35–36, 37–38, …).
-    for (let code = 32; code < ML_BASELINE.length; code++) {
-      const base = ML_BASELINE[code] ?? 0;
-      const n = ML_BITS[code] ?? 0;
+    let mlExtra = matchLen > 65539 ? matchLen - 65539 : 0;
+    for (let code = 43; code < ML_BASELINE.length; code++) {
+      const base = ML_BASELINE[code]!;
+      const n = ML_BITS[code]!;
       if (matchLen >= base && matchLen < base + (1 << n)) {
         mlCode = code;
         mlN = n;
@@ -190,29 +303,31 @@ function encodeNumSequences(n: number): Uint8Array | null {
 }
 
 function buildSequenceSection(
-  sequences: ReadonlyArray<Sequence>,
+  sequences: SequenceBuffer,
   selectTables: SequenceTableSelector,
 ): Uint8Array | null {
-  if (sequences.length === 0) return new Uint8Array([0]);
-  const n = sequences.length;
-  const llCodes = new Uint8Array(n);
-  const llExtraN = new Uint8Array(n);
-  const llExtraV = new Uint32Array(n);
-  const mlCodes = new Uint8Array(n);
-  const mlExtraN = new Uint8Array(n);
-  const mlExtraV = new Uint32Array(n);
-  const ofCodes = new Uint8Array(n);
-  const ofExtraN = new Uint8Array(n);
-  const ofExtraV = new Uint32Array(n);
+  const n = sequences.count;
+  if (n === 0) return new Uint8Array([0]);
+  ensurePackScratch(sequences, n);
+  const seqLL = sequences.ll;
+  const seqML = sequences.ml;
+  const seqOF = sequences.of;
+  const llCodes = sequences.llCodes.subarray(0, n);
+  const llExtraN = sequences.llExtraN;
+  const llExtraV = sequences.llExtraV;
+  const mlCodes = sequences.mlCodes.subarray(0, n);
+  const mlExtraN = sequences.mlExtraN;
+  const mlExtraV = sequences.mlExtraV;
+  const ofCodes = sequences.ofCodes.subarray(0, n);
+  const ofExtraN = sequences.ofExtraN;
+  const ofExtraV = sequences.ofExtraV;
 
   for (let i = 0; i < n; i++) {
-    const seq = sequences[i];
-    if (!seq) return null;
     if (
       !encodeSeqCodes(
-        seq.literalsLength,
-        seq.matchLength,
-        seq.offset,
+        seqLL[i]!,
+        seqML[i]!,
+        seqOF[i]!,
         llCodes,
         llExtraN,
         llExtraV,
@@ -241,51 +356,147 @@ function buildSequenceSection(
   const mlPath = buildStatePath(mlCodes, ml);
   if (!llPath || !ofPath || !mlPath) return null;
 
-  const fieldCount = 3 + n * 3 + Math.max(0, n - 1) * 3;
-  const counts = new Uint8Array(fieldCount);
-  const values = new Uint32Array(fieldCount);
-  let p = 0;
-  // Initial states are read LL, OF, ML; an RLE table has table log 0, so its
-  // state field is zero bits wide and contributes nothing.
-  counts[p] = ll.tableLog;
-  values[p++] = llPath.states[0] ?? 0;
-  counts[p] = of.tableLog;
-  values[p++] = ofPath.states[0] ?? 0;
-  counts[p] = ml.tableLog;
-  values[p++] = mlPath.states[0] ?? 0;
+  // Write the reverse sequence bitstream directly with inlined register locals
+  // (no closure context boxing). Max bits per sequence: 86 bits ≤ 11 B.
+  const bsBuf = sequences.bsBuf;
+  let wp = 0;
+  let bc = 0;
+  let bcnt = 0;
 
-  for (let i = 0; i < n; i++) {
-    counts[p] = ofExtraN[i] ?? 0;
-    values[p++] = ofExtraV[i] ?? 0;
-    counts[p] = mlExtraN[i] ?? 0;
-    values[p++] = mlExtraV[i] ?? 0;
-    counts[p] = llExtraN[i] ?? 0;
-    values[p++] = llExtraV[i] ?? 0;
+  const llStates = llPath.states;
+  const mlStates = mlPath.states;
+  const ofStates = ofPath.states;
+  const llUpd = llPath.updateBits;
+  const mlUpd = mlPath.updateBits;
+  const ofUpd = ofPath.updateBits;
+  const llNB = ll.numBits;
+  const mlNB = ml.numBits;
+  const ofNB = of.numBits;
+
+  for (let i = n - 1; i >= 0; i--) {
     if (i !== n - 1) {
-      const llState = llPath.states[i] ?? 0;
-      const mlState = mlPath.states[i] ?? 0;
-      const ofState = ofPath.states[i] ?? 0;
-      counts[p] = ll.numBits[llState] ?? 0;
-      values[p++] = llPath.updateBits[i] ?? 0;
-      counts[p] = ml.numBits[mlState] ?? 0;
-      values[p++] = mlPath.updateBits[i] ?? 0;
-      counts[p] = of.numBits[ofState] ?? 0;
-      values[p++] = ofPath.updateBits[i] ?? 0;
+      // OF / ML / LL FSE state updates (each ≤ 9 bits; bcnt stays ≤ 23).
+      let bits = ofNB[ofStates[i]!]!;
+      if (bits > 0) {
+        bc |= ofUpd[i]! << bcnt;
+        bcnt += bits;
+      }
+      bits = mlNB[mlStates[i]!]!;
+      if (bits > 0) {
+        bc |= mlUpd[i]! << bcnt;
+        bcnt += bits;
+      }
+      if (bcnt >= 16) {
+        bsBuf[wp++] = bc & 0xff;
+        bsBuf[wp++] = (bc >>> 8) & 0xff;
+        bc >>>= 16;
+        bcnt -= 16;
+      }
+      bits = llNB[llStates[i]!]!;
+      if (bits > 0) {
+        bc |= llUpd[i]! << bcnt;
+        bcnt += bits;
+      }
+      while (bcnt >= 8) {
+        bsBuf[wp++] = bc & 0xff;
+        bc >>>= 8;
+        bcnt -= 8;
+      }
+    }
+    // LL extra (0..16 bits).
+    const lxn = llExtraN[i]!;
+    if (lxn > 0) {
+      bc |= llExtraV[i]! << bcnt;
+      bcnt += lxn;
+      while (bcnt >= 8) {
+        bsBuf[wp++] = bc & 0xff;
+        bc >>>= 8;
+        bcnt -= 8;
+      }
+    }
+    // ML extra (0..16 bits).
+    const mxn = mlExtraN[i]!;
+    if (mxn > 0) {
+      bc |= mlExtraV[i]! << bcnt;
+      bcnt += mxn;
+      while (bcnt >= 8) {
+        bsBuf[wp++] = bc & 0xff;
+        bc >>>= 8;
+        bcnt -= 8;
+      }
+    }
+    // OF extra (0..28 bits; split >16 so bcnt + take <= 23).
+    const oxn = ofExtraN[i]!;
+    if (oxn > 0) {
+      const oxv = ofExtraV[i]!;
+      if (oxn <= 16) {
+        bc |= oxv << bcnt;
+        bcnt += oxn;
+        while (bcnt >= 8) {
+          bsBuf[wp++] = bc & 0xff;
+          bc >>>= 8;
+          bcnt -= 8;
+        }
+      } else {
+        bc |= (oxv & 0xffff) << bcnt;
+        bcnt += 16;
+        while (bcnt >= 8) {
+          bsBuf[wp++] = bc & 0xff;
+          bc >>>= 8;
+          bcnt -= 8;
+        }
+        const rem = oxn - 16;
+        bc |= (oxv >>> 16) << bcnt;
+        bcnt += rem;
+        while (bcnt >= 8) {
+          bsBuf[wp++] = bc & 0xff;
+          bc >>>= 8;
+          bcnt -= 8;
+        }
+      }
     }
   }
+  // Initial states in reverse of decode order (decode reads LL, OF, ML).
+  bc |= mlStates[0]! << bcnt;
+  bcnt += ml.tableLog;
+  while (bcnt >= 8) {
+    bsBuf[wp++] = bc & 0xff;
+    bc >>>= 8;
+    bcnt -= 8;
+  }
+  bc |= ofStates[0]! << bcnt;
+  bcnt += of.tableLog;
+  while (bcnt >= 8) {
+    bsBuf[wp++] = bc & 0xff;
+    bc >>>= 8;
+    bcnt -= 8;
+  }
+  bc |= llStates[0]! << bcnt;
+  bcnt += ll.tableLog;
+  while (bcnt >= 8) {
+    bsBuf[wp++] = bc & 0xff;
+    bc >>>= 8;
+    bcnt -= 8;
+  }
+  // End marker bit (1).
+  bc |= 1 << bcnt;
+  bcnt += 1;
+  if (bcnt >= 8) {
+    bsBuf[wp++] = bc & 0xff;
+    bc >>>= 8;
+    bcnt -= 8;
+  }
+  if (bcnt > 0) {
+    bsBuf[wp++] = bc & 0xff;
+  }
 
-  const bitstream = encodeReverseBitstream(
-    counts.subarray(0, p),
-    values.subarray(0, p),
-    new ReverseBitWriter(),
-  );
   const numBytes = encodeNumSequences(n);
   if (!numBytes) return null;
   // Symbol_Compression_Modes: LL bits 6-7, OF bits 4-5, ML bits 2-3, low two
   // bits reserved zero. Descriptions follow in that same order.
   const modes = (llSel.mode << 6) | (ofSel.mode << 4) | (mlSel.mode << 2);
   const descLen = llSel.description.length + ofSel.description.length + mlSel.description.length;
-  const out = new Uint8Array(numBytes.length + 1 + descLen + bitstream.length);
+  const out = new Uint8Array(numBytes.length + 1 + descLen + wp);
   out.set(numBytes, 0);
   let q = numBytes.length;
   out[q++] = modes;
@@ -295,7 +506,7 @@ function buildSequenceSection(
   q += ofSel.description.length;
   out.set(mlSel.description, q);
   q += mlSel.description.length;
-  out.set(bitstream, q);
+  out.set(bsBuf.subarray(0, wp), q);
   return out;
 }
 
@@ -304,7 +515,7 @@ function buildSequenceSection(
  */
 export function writeCompressedBlock(
   literals: Uint8Array,
-  sequences: ReadonlyArray<Sequence>,
+  sequences: SequenceBuffer,
   last: boolean,
   encodeLiterals: LiteralsEncoder,
   selectTables: SequenceTableSelector,

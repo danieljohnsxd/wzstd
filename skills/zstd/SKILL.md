@@ -17,25 +17,24 @@ description: Compress or decompress Zstandard (zstd) in pure TypeScript with wzs
 
 ```ts
 import { decompress, decompressStream } from "wzstd";
-import { compressFast } from "wzstd/compressFast"; // or compressStrong for better ratio
+import { Compress, compress, compressStream } from "wzstd/compress";
 
-const frame = compressFast(bytes);
+const frame = compress(bytes);
 const plain = decompress(untrusted); // checksum verified, output capped at 64 MiB
 const body = res.body!.pipeThrough(decompressStream({ maxSize: 16 * 1024 * 1024 }));
 ```
 
-Tiers: **`compressFast`** for latency (API responses, logs), **`compressStrong`** when ratio matters more (uploads, storage). Streaming: `compressFastStream()` / `compressStrongStream()` or the `CompressFast` / `CompressStrong` push classes.
+Streaming encode: `compressStream()` (`TransformStream`) or `new Compress(ondata)` (push API).
 
 ## Rules
 
-- Never pick `compressUltra`. It is an experiment kept for research: slower than Strong for ~0.6 points of ratio, and one-shot only.
-- There is no `compress(level)` and no level numbers. Do not invent one; import the tier from its subpath.
+- There is one encoder (`wzstd/compress`) and no `compress(level)` or level numbers. Do not invent tiers or levels.
 - Keep the default `maxSize` (64 MiB) or set a smaller one for untrusted input. Use `maxSize: Infinity` only for data you produced. It must be `Infinity` or a non-negative safe integer.
 - Never pass `checksum: false` for untrusted data; it disables the only reliable corruption check.
 - `out` (pre-sized buffer) accepts a single data frame only; omit it for concatenated frames.
-- Encoders emit 1 MiB windows (Fast/Strong), within RFC 9659's 8 MiB limit for HTTP zstd.
+- `wzstd/compress` emits a 1 MiB window, within RFC 9659's 8 MiB limit for HTTP zstd.
 - Dictionaries are not supported, either direction. Frames declaring windows above 128 MiB are rejected (same default as libzstd).
-- Import the decoder from `wzstd` (decode-only root); importing it never loads an encoder.
+- Import the decoder from `wzstd` (decode-only root); importing it never loads the encoder.
 
 ## Errors
 

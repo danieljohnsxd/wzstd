@@ -33,9 +33,7 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { decompress as zripDecompress } from "@paddor/zrip";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
-import { compressUltra } from "../dist/compressUltra.js";
+import { compress } from "../dist/compress.js";
 import { decompress } from "../dist/decompress.js";
 import {
   externalCorpusDir,
@@ -77,65 +75,19 @@ describe(
 
     for (const payload of payloads) {
       test(`${payload.name}: round-trips through every decoder`, () => {
-        for (const [label, compress] of [
-          ["Fast", compressFast],
-          ["Strong", compressStrong],
-          ["Ultra", compressUltra],
-        ] as const) {
-          const frame = compress(payload.data);
-          // User files may exceed the 64 MiB default output cap.
-          assert.deepEqual(
-            decompress(frame, { maxSize: Infinity }),
-            payload.data,
-            `${payload.name} ${label} wzstd`,
-          );
-          assert.deepEqual(zripDecompress(frame), payload.data, `${payload.name} ${label} zrip`);
-          if (hasZstdCli()) {
-            assert.deepEqual(
-              zstdDecompress(frame),
-              payload.data,
-              `${payload.name} ${label} zstd-cli`,
-            );
-          }
+        const frame = compress(payload.data);
+        // User files may exceed the 64 MiB default output cap.
+        assert.deepEqual(
+          decompress(frame, { maxSize: Infinity }),
+          payload.data,
+          `${payload.name} wzstd`,
+        );
+        assert.deepEqual(zripDecompress(frame), payload.data, `${payload.name} zrip`);
+        if (hasZstdCli()) {
+          assert.deepEqual(zstdDecompress(frame), payload.data, `${payload.name} zstd-cli`);
         }
       });
     }
-
-    /**
-     * Ratio-direction only when L3 actually shrinks the payload. Already-
-     * compressed or high-entropy user data is a valid corpus for round-trip
-     * and must not fail because neither level found a match.
-     */
-    const compressible = payloads.filter((p) => compressStrong(p.data).length < p.data.length);
-
-    test(
-      "Strong beats Fast on total compressible bytes",
-      { skip: compressible.length === 0 ? "no compressible payloads" : false },
-      () => {
-        // Per-file L3 < Fast is not guaranteed: Fast's raw 8-bit match pricing
-        // can win individual shapes. The product claim is Strong wins on
-        // the corpus total.
-        let l1 = 0;
-        let l3 = 0;
-        for (const payload of compressible) {
-          l1 += compressFast(payload.data).length;
-          l3 += compressStrong(payload.data).length;
-        }
-        assert.ok(l3 < l1, `Strong total (${l3}) should beat Fast total (${l1})`);
-      },
-    );
-
-    test(
-      "Ultra not worse than L3 on compressible payloads",
-      { skip: compressible.length === 0 ? "no compressible payloads" : false },
-      () => {
-        for (const payload of compressible) {
-          const l3 = compressStrong(payload.data).length;
-          const ultra = compressUltra(payload.data).length;
-          assert.ok(ultra <= l3, `${payload.name}: Ultra (${ultra}) should be ≤ L3 (${l3})`);
-        }
-      },
-    );
 
     test(
       "frames span multiple blocks",
@@ -151,7 +103,7 @@ describe(
       () => {
         const large = payloads.filter((p) => p.data.length > 400_000);
         for (const payload of large) {
-          const blocks = walkBlocks(compressStrong(payload.data)).length;
+          const blocks = walkBlocks(compress(payload.data)).length;
           assert.ok(blocks > 1, `${payload.name}: expected multiple blocks, got ${blocks}`);
         }
       },

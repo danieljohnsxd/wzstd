@@ -264,6 +264,129 @@ describe("per-sequence bounds", () => {
     assert.equal(decompress(frame).length, 0);
     assert.equal(streamAll(frame), 0);
   });
+
+  test("many concatenated skippable or empty frames do not stack-overflow or go quadratic", () => {
+    // 25k × 8-byte empty skippable frames: recursive Decompress.push threw an
+    // uncaught RangeError (stack overflow) and did O(n²) pad() copies.
+    const skip = new Uint8Array([0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0]);
+    const n = 25_000;
+    const skips = new Uint8Array(n * skip.length);
+    for (let i = 0; i < n; i++) skips.set(skip, i * skip.length);
+    const t0 = performance.now();
+    assert.equal(decompress(skips).length, 0);
+    const d1 = new Decompress();
+    d1.push(skips, true);
+    assert.ok(performance.now() - t0 < 2000, "skippable frames took too long");
+
+    // 25k × 9-byte empty zstd frames in a single push.
+    const emptyFrame = cat(WINDOWED, blockHeader(true, 0, 0));
+    const empties = new Uint8Array(n * emptyFrame.length);
+    for (let i = 0; i < n; i++) empties.set(emptyFrame, i * emptyFrame.length);
+    const t1 = performance.now();
+    const d2 = new Decompress();
+    d2.push(empties, true);
+    assert.ok(performance.now() - t1 < 2000, "empty frames took too long");
+  });
+
+  test("single-symbol FSE Huffman weight table does not infinite-loop", () => {
+    // FSE table (accuracy log 5, tableSize 32) where symbol 0 has probability 32
+    // → every state has numBits = 0 (btr1 == btr2 == 0). Previously spun forever
+    // in `rhu`'s `for (;;)` loop on a 17-byte payload.
+    // NCount encoding: al-5=0 (4 bits), symbol 0 count=32 → val=33, remaining=33,
+    // threshold=32, max=30, val>=32 so write 33+30=63 in 6 bits → [0xf0, 0x03].
+    const body = new Uint8Array([
+      0x22, // compressed literals (lbt=2), sf=0 (1-stream), lss=2, lcs=4
+      0x00,
+      0x01, // lcs=4 (high 2 bits of byte 1 = 0, byte 2 = 1 → 4)
+      0x03, // Huffman weight header: FSE-compressed, bodyLength = 3 bytes
+      0xf0,
+      0x03, // FSE table desc: al=5, symbol 0 has prob 32 (numBits = 0)
+      0xff, // FSE weight bitstream (sentinel + bits)
+      0x00, // num sequences = 0
+    ]);
+    const frame = cat(WINDOWED, blockHeader(true, 2, body.length), body);
+    for (const run of [() => decompress(frame), () => streamAll(frame)]) {
+      const t = performance.now();
+      assert.equal(code(run), ZstdErrorCode.InvalidData);
+      assert.ok(performance.now() - t < 500, "rhu took too long");
+    }
+  });
+
+  test("Huffman weight sum exceeding 11-bit table cap is rejected before allocation", () => {
+    // Direct weight header: 4 explicit weights all = 11 → wes = 4 * 1024 = 4096,
+    // mb = 13 > MAX_HW (11).
+    const body = new Uint8Array([
+      0x22,
+      0x00,
+      0x01, // lbt=2, sf=0, lss=2, lcs=4
+      127 + 4, // direct weight header: 4 weights
+      0xbb,
+      0xbb, // weights [11, 11, 11, 11]
+      0x01, // 1 byte dummy stream
+      0x00, // num sequences = 0
+    ]);
+    const frame = cat(WINDOWED, blockHeader(true, 2, body.length), body);
+    assert.equal(
+      code(() => decompress(frame)),
+      ZstdErrorCode.InvalidData,
+    );
+    assert.equal(
+      code(() => streamAll(frame)),
+      ZstdErrorCode.InvalidData,
+    );
+  });
+
+  test("explicit Frame_Content_Size = 0 rejects non-empty output", () => {
+    // Windowed (ss=0), 4-byte FCS = 0 (fcf=2 → flg=0x80), 128 KiB window,
+    // followed by a 4-byte raw block.
+    const frame = cat(
+      new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0x80, 7 << 3, 0, 0, 0, 0]),
+      blockHeader(true, 0, 4),
+      new Uint8Array([1, 2, 3, 4]),
+    );
+    assert.equal(
+      code(() => decompress(frame)),
+      ZstdErrorCode.InvalidData,
+    );
+    assert.equal(
+      code(() => streamAll(frame)),
+      ZstdErrorCode.InvalidData,
+    );
+  });
+
+  test("compressed block boundary overruns and trailing garbage are rejected", () => {
+    // Raw literals claiming 10 bytes inside a 4-byte compressed block.
+    const overrunLit = cat(WINDOWED, blockHeader(true, 2, 4), new Uint8Array([10 << 3, 1, 2, 0]));
+    assert.equal(
+      code(() => decompress(overrunLit)),
+      ZstdErrorCode.InvalidData,
+    );
+    // ns = 0 followed by an extra trailing byte inside the block.
+    const trailing = cat(WINDOWED, blockHeader(true, 2, 4), new Uint8Array([1 << 3, 65, 0, 0xff]));
+    assert.equal(
+      code(() => decompress(trailing)),
+      ZstdErrorCode.InvalidData,
+    );
+    // Sequence bitstream with extra unconsumed byte.
+    const extraSeqByte = cat(WINDOWED, HISTORY, seqBlock(1, new Uint8Array([65]), 1, 0, 2));
+    assert.equal(
+      code(() => decompress(extraSeqByte)),
+      ZstdErrorCode.InvalidData,
+    );
+  });
+
+  test("truncated skippable frame throws UnexpectedEOF on both one-shot and stream", () => {
+    // Declares 100 payload bytes but ends right after the 8-byte header.
+    const trunc = new Uint8Array([0x50, 0x2a, 0x4d, 0x18, 100, 0, 0, 0]);
+    assert.equal(
+      code(() => decompress(trunc)),
+      ZstdErrorCode.UnexpectedEOF,
+    );
+    assert.equal(
+      code(() => streamAll(trunc)),
+      ZstdErrorCode.UnexpectedEOF,
+    );
+  });
 });
 
 describe("window limit (hermetic)", () => {

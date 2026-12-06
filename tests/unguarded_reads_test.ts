@@ -31,8 +31,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Decompress, decompress, ZstdError } from "../dist/decompress.js";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { jsonLines, mixedCorpus } from "./helpers/corpus.ts";
 
 const encoder = new TextEncoder();
@@ -101,9 +100,9 @@ describe("unguarded reads survive corrupt input", () => {
     let flips = 0;
     let caught = 0;
     for (const { name, data } of payloads) {
-      for (const encode of [compressFast, compressStrong]) {
+      for (const encode of [compress]) {
         const frame = encode(data);
-        for (let t = 0; t < 120; t++) {
+        for (let t = 0; t < 240; t++) {
           const i = rnd() % frame.length;
           const bad = frame.slice();
           bad[i] = (bad[i] ?? 0) ^ (1 << (t % 8));
@@ -132,7 +131,7 @@ describe("unguarded reads survive corrupt input", () => {
     // what it reads, so an unguarded OOB there would produce NaN, and
     // `NaN > 2145386496` is false — the window-size check would fail open.
     for (const { data } of payloads) {
-      const frame = compressStrong(data);
+      const frame = compress(data);
       // From 1, not 0: empty input is not truncation, and `decompress(empty)`
       // returning empty is the documented one-argument behaviour.
       for (let len = 1; len < frame.length; len += 7) {
@@ -149,7 +148,7 @@ describe("unguarded reads survive corrupt input", () => {
     // as output that is neither the right bytes nor an error. Pinned directly:
     // every returned buffer has a real, finite, non-negative length.
     const rnd = makeRandom(0xc0ffee);
-    const frame = compressStrong(mixedCorpus(40_000));
+    const frame = compress(mixedCorpus(40_000));
     for (let t = 0; t < 400; t++) {
       const bad = frame.slice();
       // Corrupt the header region specifically -- that is where the reads feed
@@ -168,7 +167,7 @@ describe("unguarded reads survive corrupt input", () => {
     // it needs its own sweep rather than inheriting one-shot's result.
     const rnd = makeRandom(0xfeed);
     const data = mixedCorpus(20_000);
-    const frame = compressStrong(data);
+    const frame = compress(data);
     for (let t = 0; t < 200; t++) {
       const bad = frame.slice();
       const i = rnd() % bad.length;

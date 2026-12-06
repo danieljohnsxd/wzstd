@@ -14,11 +14,11 @@ pnpm test
 | -------------------------- | ------------------------------------------------------------------------------------------------ |
 | `simple_cases_test.ts`     | Upstream fzstd fixtures (Ok, Lorem, 1M nuls)                                                     |
 | `api_test.ts`              | Streaming vs one-shot, `out` buffer, multi-frame rules, error codes                              |
-| `compress_test.ts`         | Fast/Strong/Ultra round-trips, Huffman emit, interop, dist subpath isolation                     |
+| `compress_test.ts`         | Sweet-spot encoder round-trips, Huffman emit, interop, dist subpath isolation                    |
 | `checksum_test.ts`         | Digest emitted on every frame; verify-by-default; every unsafe spelling still verifies           |
 | `stream_test.ts`           | Push + TransformStream encode/decode, one-shot framing pins, encode→decode pipe                  |
-| `decode_no_fcs_test.ts`    | No-FCS decode: hermetic `CompressFast` plus CLI-over-a-pipe growing-buffer history               |
-| `frame_header_test.ts`     | One-shot single-segment vs windowed FCS, plus streaming Fast/Strong no-FCS headers               |
+| `decode_no_fcs_test.ts`    | No-FCS decode: hermetic `Compress` plus CLI-over-a-pipe growing-buffer history                   |
+| `frame_header_test.ts`     | One-shot single-segment vs windowed FCS, plus streaming `Compress` no-FCS headers                |
 | `large_window_test.ts`     | Declared-window limits in both directions; a huge declaration does not allocate                  |
 | `limits_test.ts`           | `maxSize` cap and validation, per-sequence CPU bound, 128 MiB window — hand-built hostile frames |
 | `literals_huffman_test.ts` | Single-stream vs 4-stream layouts, weight-header forms, 11-bit length cap                        |

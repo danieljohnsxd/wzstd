@@ -9,8 +9,7 @@
  * Each check prints its measurement next to its limit and the script exits
  * non-zero if any fails.
  */
-import { compressStrong } from "../dist/compressStrong.js";
-import { compressUltra } from "../dist/compressUltra.js";
+import { compress } from "../dist/compress.js";
 import { Decompress, decompress, ZstdError } from "../dist/decompress.js";
 import { mixedCorpus, repFriendly } from "../tests/helpers/corpus.ts";
 
@@ -49,25 +48,12 @@ const blockHeader = (last: boolean, type: number, size: number): Uint8Array => {
 };
 const WINDOWED = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0x00, 7 << 3]);
 
-// ---- size baselines (moved from tests/compress_test.ts) --------------------
-// Ultra is experimental; these record that it has not regressed below Strong,
-// which is the condition under which it stays frozen (HANDOFF.md).
+// ---- size baselines ---------------------------------------------------------
 {
   const mixed = mixedCorpus(80_000);
-  check(
-    "Ultra / Strong size, mixed-80k",
-    compressUltra(mixed).length / compressStrong(mixed).length,
-    1,
-    "x",
-  );
+  check("compress ratio, mixed-80k", compress(mixed).length / mixed.length, 0.25, "");
   const rep = repFriendly(60_000);
-  check(
-    "Ultra / Strong size, rep-friendly-60k",
-    compressUltra(rep).length / compressStrong(rep).length,
-    1,
-    "x",
-  );
-  check("Ultra ratio, rep-friendly-60k", compressUltra(rep).length / rep.length, 0.01, "");
+  check("compress ratio, rep-friendly-60k", compress(rep).length / rep.length, 0.01, "");
 }
 
 // ---- hostile-input decode cost ---------------------------------------------

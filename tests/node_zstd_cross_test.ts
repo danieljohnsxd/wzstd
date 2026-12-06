@@ -13,8 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { decompress } from "../dist/decompress.js";
 import { multilingualLines, skewedBinary } from "./helpers/corpus.ts";
 import { hasNodeZstd, nodeZstdCompress, nodeZstdDecompress } from "./helpers/node_zstd.ts";
@@ -66,11 +65,8 @@ describe("node:zlib zstd → wzstd decompress", { skip: !AVAILABLE }, () => {
 
 describe("wzstd → node:zlib zstd decompress", { skip: !AVAILABLE }, () => {
   for (const { name, data } of CORPUS) {
-    test(`L1 ${name}`, () => {
-      assert.deepEqual(nodeZstdDecompress(compressFast(data)), data);
-    });
-    test(`L3 ${name}`, () => {
-      assert.deepEqual(nodeZstdDecompress(compressStrong(data)), data);
+    test(`compress ${name}`, () => {
+      assert.deepEqual(nodeZstdDecompress(compress(data)), data);
     });
   }
 
@@ -83,16 +79,14 @@ describe("wzstd → node:zlib zstd decompress", { skip: !AVAILABLE }, () => {
     for (let i = 0; i < src.length; i += unit.length) {
       src.set(unit.subarray(0, Math.min(unit.length, src.length - i)), i);
     }
-    for (const compress of [compressFast, compressStrong]) {
-      assert.deepEqual(nodeZstdDecompress(compress(src)), src);
-    }
+    assert.deepEqual(nodeZstdDecompress(compress(src)), src);
   });
 });
 
 describe("three-way agreement", { skip: !AVAILABLE }, () => {
   test("node:zlib and wzstd decode each other's frames identically", () => {
     for (const { name, data } of CORPUS) {
-      const ours = compressStrong(data);
+      const ours = compress(data);
       const theirs = nodeZstdCompress(data, 3);
       assert.deepEqual(decompress(theirs), nodeZstdDecompress(ours), name);
       assert.deepEqual(decompress(theirs), data, name);

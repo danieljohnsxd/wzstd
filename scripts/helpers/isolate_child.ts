@@ -79,6 +79,10 @@ async function subjectFn(id: SubjectId): Promise<(d: Uint8Array) => void> {
       const { decompress } = await import("fzstd");
       return (f) => void decompress(f);
     }
+    case "fflate-gunzip": {
+      const { gunzipSync } = await import("fflate");
+      return (f) => void gunzipSync(f);
+    }
     case "zrip": {
       const { ensureZrip } = await import("../../tests/helpers/zrip_init.ts");
       await ensureZrip();
@@ -89,17 +93,9 @@ async function subjectFn(id: SubjectId): Promise<(d: Uint8Array) => void> {
       const { nodeZstdDecompress } = await import("../../tests/helpers/node_zstd.ts");
       return (f) => void nodeZstdDecompress(f);
     }
-    case "wzstd-fast": {
-      const { compressFast } = await import("../../dist/compressFast.js");
-      return (d) => void compressFast(d);
-    }
-    case "wzstd-strong": {
-      const { compressStrong } = await import("../../dist/compressStrong.js");
-      return (d) => void compressStrong(d);
-    }
-    case "wzstd-ultra": {
-      const { compressUltra } = await import("../../dist/compressUltra.js");
-      return (d) => void compressUltra(d);
+    case "wzstd-compress": {
+      const { compress } = await import("../../dist/compress.js");
+      return (d) => void compress(d);
     }
     case "fflate-gzip": {
       // Pure-JS GZIP peer. Default level (6); cross-format ratio/speed context
@@ -107,27 +103,19 @@ async function subjectFn(id: SubjectId): Promise<(d: Uint8Array) => void> {
       const { gzipSync } = await import("fflate");
       return (d) => void gzipSync(d);
     }
-    case "node-gzip": {
-      // Host C zlib gzip, level 6 — ceiling for fflate, not a wzstd peer.
-      const { nodeGzipCompress } = await import("../../tests/helpers/node_gzip.ts");
-      return (d) => void nodeGzipCompress(d, 6);
-    }
-    case "zrip-1":
     case "zrip-3": {
       const { ensureZrip } = await import("../../tests/helpers/zrip_init.ts");
       await ensureZrip();
       const { compress } = await import("@paddor/zrip");
-      const level = id === "zrip-1" ? 1 : 3;
-      return (d) => void compress(d, level);
+      return (d) => void compress(d, 3);
     }
-    case "node-zlib-fast8":
     case "node-zlib-3":
     case "node-zlib-19": {
       const { nodeZstdCompress } = await import("../../tests/helpers/node_zstd.ts");
       // Checksum stays at the API default (off) for the encode subjects, as
       // it was when these ran in-process — turning it on here would move the
       // encode numbers for a reason unrelated to the change under test.
-      const level = id === "node-zlib-fast8" ? -8 : id === "node-zlib-3" ? 3 : 19;
+      const level = id === "node-zlib-3" ? 3 : 19;
       return (d) => void nodeZstdCompress(d, level);
     }
   }

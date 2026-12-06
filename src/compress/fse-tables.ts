@@ -223,14 +223,25 @@ function modeCostBits(
   return descriptionBytes * 8 + tableLog + symbolBits * transitionShare;
 }
 
-/** Slots per symbol in an existing decode table (recovers its distribution). */
+const slotCountsCache = new WeakMap<FseDecodeTable, Uint32Array>();
+
+/** Slots per symbol in an existing decode table (cached per table instance). */
 function slotCounts(table: FseDecodeTable, maxSymbol: number): Uint32Array {
-  const out = new Uint32Array(maxSymbol + 1);
-  for (let i = 0; i < table.length; i++) {
-    const sym = table.symbol[i] ?? 0;
-    if (sym <= maxSymbol) out[sym] = (out[sym] ?? 0) + 1;
+  let cached = slotCountsCache.get(table);
+  if (!cached || cached.length <= maxSymbol) {
+    let maxSym = maxSymbol;
+    for (let i = 0; i < table.length; i++) {
+      const sym = table.symbol[i] ?? 0;
+      if (sym > maxSym) maxSym = sym;
+    }
+    cached = new Uint32Array(maxSym + 1);
+    for (let i = 0; i < table.length; i++) {
+      const sym = table.symbol[i] ?? 0;
+      cached[sym] = (cached[sym] ?? 0) + 1;
+    }
+    slotCountsCache.set(table, cached);
   }
-  return out;
+  return cached;
 }
 
 /**

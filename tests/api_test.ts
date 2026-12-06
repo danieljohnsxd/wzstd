@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Decompress, decompress, ZstdError, ZstdErrorCode } from "../dist/index.js";
+import { Compress, compress } from "../dist/compress.js";
 
 /** Compressed "Ok" fixture (same bytes as simple_cases_test). */
 const OK_COMPRESSED = new Uint8Array([
@@ -300,4 +301,71 @@ test("round-trip identity: Lorem fixture length and TextDecoder", () => {
   const decompressed = decompress(LOREM_COMPRESSED);
   assert.equal(decompressed.length, LOREM_TEXT.length);
   assert.equal(new TextDecoder().decode(decompressed), LOREM_TEXT);
+});
+
+test("runtime Uint8Array validation rejects non-Uint8Array inputs with TypeError", () => {
+  const badInputs: Array<unknown> = [
+    "hello",
+    new ArrayBuffer(8),
+    new Uint16Array(4),
+    null,
+    undefined,
+    [1, 2, 3],
+  ];
+  for (const bad of badInputs) {
+    // Deliberately wrong types: this test checks runtime validation for untyped JS callers.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const arg = bad as Uint8Array;
+    assert.throws(() => compress(arg), TypeError);
+    assert.throws(() => new Compress().push(arg, true), TypeError);
+    assert.throws(() => decompress(arg), TypeError);
+    assert.throws(() => new Decompress().push(arg, true), TypeError);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const badOut = new Uint16Array(4) as unknown as Uint8Array;
+  assert.throws(() => decompress(OK_COMPRESSED, { out: badOut }), TypeError);
+});
+
+test("non-zero byteOffset subarrays round-trip cleanly", () => {
+  const slab = new Uint8Array(1024);
+  for (let i = 0; i < slab.length; i++) slab[i] = (i * 37) & 0xff;
+  const view = slab.subarray(17, 17 + 400);
+  const frame = compress(view);
+  assert.deepEqual(decompress(frame), view);
+
+  const framedSlab = new Uint8Array(frame.length + 64);
+  framedSlab.set(frame, 29);
+  const framedView = framedSlab.subarray(29, 29 + frame.length);
+  assert.deepEqual(decompress(framedView), view);
+  assert.deepEqual(streamDecompress(framedView, 13), view);
+});
+
+test("actionable error messages for dictionary frames, undersized out, and multi-frame out", () => {
+  // Frame with 1-byte dictionary ID = 42.
+  const dictFrame = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0x21, 42, 0x00]);
+  assert.throws(
+    () => decompress(dictFrame),
+    (err: unknown) => {
+      assertZstdError(err, ZstdErrorCode.InvalidData);
+      assert.match(err.message, /dictionary/i);
+      return true;
+    },
+  );
+  assert.throws(
+    () => decompress(OK_COMPRESSED, { out: new Uint8Array(1) }),
+    (err: unknown) => {
+      assertZstdError(err, ZstdErrorCode.InvalidData);
+      assert.match(err.message, /too small/i);
+      return true;
+    },
+  );
+  const multi = concat(OK_COMPRESSED, OK_COMPRESSED);
+  assert.throws(
+    () => decompress(multi, { out: new Uint8Array(16) }),
+    (err: unknown) => {
+      assertZstdError(err, ZstdErrorCode.InvalidData);
+      assert.match(err.message, /multi-frame/i);
+      return true;
+    },
+  );
 });

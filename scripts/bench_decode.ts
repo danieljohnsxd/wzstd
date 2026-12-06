@@ -38,8 +38,7 @@
  *   pnpm bench:decode --extra        # + your data, medianed apart
  *   pnpm bench:decode --extra-only 1000000
  */
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
+import { compress } from "../dist/compress.js";
 import { hasZstdCli, zstdCompress } from "../tests/helpers/zstd_cli.ts";
 import { MAIN_CORPUS_NOTE, selectCorpora } from "./helpers/corpora.ts";
 import { createIsolate, num } from "./helpers/isolate.ts";
@@ -91,13 +90,11 @@ type Row = {
   corpus: string;
   n: number;
   /** Verifying wzstd, one column per frame shape. */
-  oursL1: number;
   ours: number;
   fast8: number;
   cli3: number;
   cli19: number;
   /** Same shapes with `{ checksum: false }` — for cost = nv÷verify. */
-  oursL1nv: number;
   oursNv: number;
   fast8nv: number;
   cli3nv: number;
@@ -106,7 +103,7 @@ type Row = {
   fzstd: number;
   zrip: number;
 };
-type Shape = "oursL1" | "ours" | "fast8" | "cli3" | "cli19";
+type Shape = "ours" | "fast8" | "cli3" | "cli19";
 
 /**
  * Build every frame first, recording where each one landed in the staged blob.
@@ -137,13 +134,7 @@ for (const p of payloads) {
     slot[shape] = items.length;
     items.push({ data: frame, bytes: n });
   };
-  // Both of our own levels, because they are different frame shapes and both
-  // ship: L1 targets speed and emits roughly 2× the bytes, so its frames carry
-  // more and shorter matches and a larger literal share than L3's. Decoding our
-  // own L1 output is a real consumer workload, and it was the one frame this
-  // bench never fed to the decoder.
-  add("oursL1", compressFast(p.data));
-  add("ours", compressStrong(p.data));
+  add("ours", compress(p.data));
   // The negative band is a different frame shape, not just a faster encoder:
   // mostly raw/RLE literals, long matches and few sequences, so it leans on
   // the copy paths rather than the bitstream and entropy paths.
@@ -184,12 +175,10 @@ const rows: Array<Row> = payloads.map((p, i) => {
     name: p.name,
     corpus: p.corpus,
     n: p.data.length,
-    oursL1: at(ourRates, slot.oursL1),
     ours: at(ourRates, slot.ours),
     fast8: at(ourRates, slot.fast8),
     cli3: at(ourRates, slot.cli3),
     cli19: at(ourRates, slot.cli19),
-    oursL1nv: at(nvRates, slot.oursL1),
     oursNv: at(nvRates, slot.ours),
     fast8nv: at(nvRates, slot.fast8),
     cli3nv: at(nvRates, slot.cli3),
@@ -240,8 +229,7 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
 // --- 1. Shape sweep ----------------------------------------------------------
 {
   const headers: Array<[string, number]> = [
-    ["own-Fast", 9],
-    ["own-Strong", 9],
+    ["own", 9],
     ["fast8", 9],
     ["lvl3", 9],
     ["lvl19", 9],
@@ -251,7 +239,7 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
     body.push({
       label: r.name,
       bytes: String(r.n),
-      cells: [num(r.oursL1, 9), num(r.ours, 9), num(r.fast8, 9), num(r.cli3, 9), num(r.cli19, 9)],
+      cells: [num(r.ours, 9), num(r.fast8, 9), num(r.cli3, 9), num(r.cli19, 9)],
     });
   }
   for (const { id, rows: of } of byCorpus) {
@@ -259,7 +247,6 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
       label: `MEDIAN ${id}`,
       bytes: `${of.length} pl`,
       cells: [
-        num(median(of.map((r) => r.oursL1)), 9),
         num(median(of.map((r) => r.ours)), 9),
         num(median(of.map((r) => r.fast8)), 9),
         num(median(of.map((r) => r.cli3)), 9),
@@ -269,7 +256,7 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
   }
   printTable(
     "1. wzstd (checksum on) by frame shape — MB/s out",
-    "One decoder, five frames. own-* = FCS exact buffer; CLI shapes = no FCS (growing buffer).",
+    "One decoder, four frames. own = FCS exact buffer; CLI shapes = no FCS (growing buffer).",
     headers,
     body,
   );
@@ -322,14 +309,12 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
 // --- 3. Cost of verification by shape ---------------------------------------
 {
   const headers: Array<[string, number]> = [
-    ["own-Fast", 8],
-    ["own-Strong", 8],
+    ["own", 8],
     ["fast8", 8],
     ["lvl3", 8],
     ["lvl19", 8],
   ];
   const costCells = (r: Row): Array<string> => [
-    ratioCell(ratioOrNaN(r.oursL1nv, r.oursL1), 8, 3),
     ratioCell(ratioOrNaN(r.oursNv, r.ours), 8, 3),
     ratioCell(ratioOrNaN(r.fast8nv, r.fast8), 8, 3),
     ratioCell(ratioOrNaN(r.cli3nv, r.cli3), 8, 3),
@@ -344,7 +329,6 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
       label: `MEDIAN ${id}`,
       bytes: `${of.length} pl`,
       cells: [
-        ratioCell(median(of.map((r) => ratioOrNaN(r.oursL1nv, r.oursL1))), 8, 3),
         ratioCell(median(of.map((r) => ratioOrNaN(r.oursNv, r.ours))), 8, 3),
         ratioCell(median(of.map((r) => ratioOrNaN(r.fast8nv, r.fast8))), 8, 3),
         ratioCell(median(of.map((r) => ratioOrNaN(r.cli3nv, r.cli3))), 8, 3),
@@ -395,7 +379,7 @@ const byCorpus = (["synthetic", "silesia", "extra"] as const)
 }
 
 console.log(
-  "\n  Frame names: own-Fast/Strong = our compressors (always FCS + digest);\n" +
+  "\n  Frame names: own = our compressor (always FCS + digest);\n" +
     "  fast8 / lvl3 / lvl19 = host CLI over a pipe (no FCS → growing buffer).\n" +
     "  Peers always decode the lvl3 frame. Ratios = median of per-payload ratios.\n" +
     "  Each decoder ran in its own process; frames were built once, up front.\n" +

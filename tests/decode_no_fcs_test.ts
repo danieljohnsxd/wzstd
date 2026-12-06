@@ -1,18 +1,17 @@
 /**
  * Frames without Frame_Content_Size.
  *
- * One-shot `compressFast` / `compressStrong` / `compressUltra` still emit FCS.
- * `CompressFast` / `CompressStrong` emit the pipe shape (no FCS, explicit
- * window). Foreign producers (`zstd` reading a pipe) do the same. Rejecting
- * no-FCS would be a regression: without FCS, one-shot `decompress` grows the
- * output by doubling and uses that buffer as match history.
+ * One-shot `compress` still emits FCS. `Compress` emits the pipe shape (no FCS,
+ * explicit window). Foreign producers (`zstd` reading a pipe) do the same.
+ * Rejecting no-FCS would be a regression: without FCS, one-shot `decompress`
+ * grows the output by doubling and uses that buffer as match history.
  *
- * Hermetic coverage uses `CompressFast`. CLI-from-pipe cases skip when `zstd`
+ * Hermetic coverage uses `Compress`. CLI-from-pipe cases skip when `zstd`
  * is absent.
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { CompressFast } from "../dist/compressFast.js";
+import { Compress } from "../dist/compress.js";
 import { decompress } from "../dist/decompress.js";
 import { hasZstdCli, zstdCompress } from "./helpers/zstd_cli.ts";
 
@@ -39,7 +38,7 @@ function payload(n: number): Uint8Array {
 
 function streamFast(src: Uint8Array): Uint8Array {
   const parts: Array<Uint8Array> = [];
-  const enc = new CompressFast((chunk: Uint8Array) => {
+  const enc = new Compress((chunk: Uint8Array) => {
     if (chunk.length > 0) parts.push(chunk.slice());
   });
   enc.push(src, true);
@@ -55,7 +54,7 @@ function streamFast(src: Uint8Array): Uint8Array {
 }
 
 describe("decode: own streaming frames omit FCS", () => {
-  test("CompressFast frames really do omit FCS", () => {
+  test("Compress frames really do omit FCS", () => {
     const frame = streamFast(payload(50_000));
     assert.equal(hasFcs(frame), false);
     assert.deepEqual(decompress(frame), payload(50_000));

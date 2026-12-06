@@ -6,16 +6,12 @@ import { defineConfig } from "tsdown";
  */
 export default defineConfig({
   // Separate entries give physical isolation:
-  // - compressFast must not contain Huffman
-  // - compressStrong is the quality path
-  // - compressUltra is the ultra-band path (may share Strong packing chunks)
-  // - decompress stays independent; decompressStream is the TransformStream adapter
   // - index is the decode-only root (`import { decompress } from "wzstd"`)
+  // - decompress / decompressStream are dedicated decode subpaths
+  // - compress is the single encoder subpath (`compress`, `Compress`, `compressStream`)
   entry: {
     index: "src/index.ts",
-    compressFast: "src/compress/fast.ts",
-    compressStrong: "src/compress/strong.ts",
-    compressUltra: "src/compress/ultra.ts",
+    compress: "src/compress/index.ts",
     decompress: "src/decompress.ts",
     decompressStream: "src/stream.ts",
   },

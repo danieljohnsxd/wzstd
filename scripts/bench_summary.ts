@@ -45,22 +45,19 @@
  * to sit last, so a long decode matrix delayed the numbers people came for.
  * For encode-only iteration prefer `pnpm bench:encode`.
  */
-import { compressStrong } from "../dist/compressStrong.js";
+import { gzipSync } from "fflate";
+import { compress } from "../dist/compress.js";
 import { hasNodeZstd, nodeZstdCompress } from "../tests/helpers/node_zstd.ts";
 import { ensureZrip } from "../tests/helpers/zrip_init.ts";
 import { hasZstdCli, zstdCompress } from "../tests/helpers/zstd_cli.ts";
 import { MAIN_CORPUS_NOTE, selectCorpora } from "./helpers/corpora.ts";
-import { encoderGroup, encoderList } from "./helpers/encoders.ts";
+import { ENCODER_OPTIONS, encoderGroup, encoderList } from "./helpers/encoders.ts";
 import { createIsolate, num, type SubjectId } from "./helpers/isolate.ts";
 import { createProgress } from "./helpers/progress.ts";
 
-/** `--lvl19` is the only encoder knob here; peers are not optional in a summary. */
-const {
-  cap: CAP,
-  corpora,
-  mainOnly,
-  values,
-} = selectCorpora({ lvl19: { type: "boolean", default: false } });
+/** `--peers` adds host gzip / zrip / fast8 encode rows; `--lvl19` adds C -19. */
+const { cap: CAP, corpora, mainOnly, values } = selectCorpora(ENCODER_OPTIONS);
+const WANT_PEERS = values["peers"] === true;
 
 const median = (v: Array<number>): number => {
   // oxlint-disable-next-line unicorn/no-array-sort -- filter() already copied
@@ -68,8 +65,11 @@ const median = (v: Array<number>): number => {
   return s[s.length >> 1] ?? Number.NaN;
 };
 
-await ensureZrip();
-const { compress: zripCompress } = await import("@paddor/zrip");
+let zripCompress: ((d: Uint8Array, level: number) => Uint8Array) | undefined;
+if (WANT_PEERS) {
+  await ensureZrip();
+  ({ compress: zripCompress } = await import("@paddor/zrip"));
+}
 const cli = hasZstdCli();
 const nodeZstd = hasNodeZstd();
 if (!cli) console.log("(host zstd CLI absent — CLI-produced frames skipped)");
@@ -82,84 +82,50 @@ if (mainOnly) {
 
 // ---------------------------------------------------------------- decode ----
 
-/**
- * Reach libzstd **in-process** rather than shelling out.
- *
- * `node:zlib` is the same C library the `zstd` CLI is built on, so the frames
- * are equivalent for this table's purpose, and it avoids `spawnSync` entirely.
- * That matters: the CLI helper pipes stdin, and a summary pass needs hundreds of
- * frames — enough spawns that a deadlock is a matter of time, not luck. The CLI
- * stays as the fallback when `node:zlib` has no zstd.
- *
- * (`bench_decode.ts` still uses CLI frames on purpose: reading a pipe, the CLI
- * omits the frame content size, which is a genuinely different decoder path.
- * That distinction is that bench's job, not this one's.)
- */
 const libzstd = (d: Uint8Array, level: number): Uint8Array | undefined => {
-  // `checksum: true` is not optional here. node:zlib's one-shot API omits the
-  // content checksum by default while the CLI writes one, so without this the
-  // frames carry nothing to verify and the "verifies" column below measures
-  // the same work in every row — which is exactly the claim it exists to test.
+  // `checksum: true` so every frame carries a digest to verify.
   if (nodeZstd) return nodeZstdCompress(d, level, true);
   return cli ? zstdCompress(d, level) : undefined;
 };
 
-/** Frame shapes worth separating: they exercise different decoder paths. */
+/** Summary focuses on own + lvl3 (+ gzip for fflate gunzip); full 4-shape sweep lives in `bench:decode`. */
 const FRAMES: Array<[string, (d: Uint8Array) => Uint8Array | undefined]> = [
-  ["own-Strong", (d) => compressStrong(d)],
-  ["fast8", (d) => libzstd(d, -8)],
+  ["own", (d) => compress(d)],
   ["lvl3", (d) => libzstd(d, 3)],
-  ["lvl19", (d) => libzstd(d, 19)],
+  ["gzip", (d) => gzipSync(d)],
 ];
 
+type DecodePick = "own+lvl3" | "lvl3" | "gzip";
+
 /**
- * `verifies` is load-bearing: it is why the rows are not interchangeable, and it
- * is the reason the no-verify row can live here at all. Read down that column
- * before comparing any two numbers across it — `wzstd` against `fzstd` is
- * parity-or-better *while doing strictly more work*, and `wzstd (checksum off)`
- * against `fzstd` is the like-for-like pair. Neither is "the" decode number.
- *
- * The no-verify row returned with `ZstdDecodeOptions.checksum`. It was dropped
- * once before with the option, and it had also measured *badly*: running every
- * decoder in one process put it **above** the verified row on the real corpus,
- * which is impossible, and is exactly the same-process artifact the ledger
- * warns about. Every row is a separate child process now, which is what makes
- * that impossible to reproduce — do not "simplify" that away to add a row.
+ * Decode rows: pure-JS peers first (zstd + gzip), then native ceilings.
+ * Cross-decoder zstd comparisons live on `lvl3`; `fflate gunzip` decodes the
+ * gzip-compressed copy of the exact same payload so pure-JS zstd vs gzip
+ * decode throughput compares apples-to-apples in output MB/s.
  */
-const DECODERS: Array<[string, string, SubjectId]> = [
-  ["wzstd", "yes", "wzstd"],
-  ["wzstd (checksum off)", "no", "wzstd-noverify"],
-  ["wzstd streaming", "yes", "wzstd-stream"],
-  ["fzstd", "never", "fzstd"],
-  ["zrip (Rust→WASM)", "yes", "zrip"],
+const DECODERS: Array<[label: string, verifies: string, subject: SubjectId, pick: DecodePick]> = [
+  ["wzstd", "yes", "wzstd", "own+lvl3"],
+  ["wzstd streaming", "yes", "wzstd-stream", "lvl3"],
+  ["fzstd", "never", "fzstd", "lvl3"],
+  ["fflate gunzip", "crc32", "fflate-gunzip", "gzip"],
+  ["zrip (Rust→WASM)", "yes", "zrip", "lvl3"],
   ...(nodeZstd
-    ? ([["node:zlib (C)", "yes", "node-zlib"]] as Array<[string, string, SubjectId]>)
+    ? ([["node:zlib (C)", "yes", "node-zlib", "lvl3"]] as Array<
+        [string, string, SubjectId, DecodePick]
+      >)
     : []),
 ];
 
 // ---------------------------------------------------------------- encode ----
 
-/**
- * Peers are always in — a summary without them is not a summary — so the only
- * choice here is `--lvl19`. The roster itself lives in `helpers/encoders.ts`,
- * shared with `bench_encode`, so the two cannot drift.
- *
- * Ratio is whole-payload; speed is capped. Encoders are isolated per process for
- * the same reason the decoders are: the `vs Strong` column is a cross-encoder ratio,
- * and the Fast-vs-Strong multiple is a number this project makes product decisions on
- * — a pooled median once said L1 was only 1.27x L3, which would have left L1
- * with no reason to exist. Ratio stays in this process: sizes are deterministic
- * and a shared heap cannot move them.
- *
- * The decode side keeps its `lvl19` column unconditionally: those frames are
- * built from capped payloads and cost a few seconds, and level 19 frames are a
- * genuinely different decoder path that regressions have hidden in before.
- */
 const ENCODERS = encoderList({
-  peers: true,
+  peers: WANT_PEERS,
   lvl19: values["lvl19"] === true,
-  zripCompress,
+  ...(zripCompress === undefined ? {} : { zripCompress }),
 });
+if (!WANT_PEERS) {
+  console.log("(sharp mode: wzstd vs fflate gzip + node:zlib -3; --peers to add zrip -3)");
+}
 if (values["lvl19"] !== true) {
   console.log("(node:zlib -19 encode skipped — --lvl19 to include)");
 }
@@ -208,9 +174,9 @@ for (const { label, payloads } of corpora) {
       "ratio".padStart(8) +
       "saved".padStart(9) +
       "MB/s in".padStart(10) +
-      "vs Strong".padStart(8),
+      "vs wzstd".padStart(9),
   );
-  const l3Rate = encodeRows.find(([l]) => l === "wzstd Strong")?.[2] ?? Number.NaN;
+  const wzRate = encodeRows.find(([l]) => l === "wzstd")?.[2] ?? Number.NaN;
   let lastEncodeGroup = "";
   for (const [eLabel, ratio, speed] of encodeRows) {
     const group = encoderGroup(eLabel);
@@ -218,16 +184,16 @@ for (const { label, payloads } of corpora) {
       console.log(`  --- ${group} ---`);
       lastEncodeGroup = group;
     }
-    const vsL3 =
-      Number.isFinite(speed) && Number.isFinite(l3Rate) && l3Rate !== 0
-        ? `${(speed / l3Rate).toFixed(2)}x`
+    const vsWz =
+      Number.isFinite(speed) && Number.isFinite(wzRate) && wzRate !== 0
+        ? `${(speed / wzRate).toFixed(2)}x`
         : "—";
     console.log(
       eLabel.padEnd(20) +
         ratio.toFixed(4).padStart(8) +
         `${((1 - ratio) * 100).toFixed(1)}%`.padStart(9) +
         num(speed, 10) +
-        vsL3.padStart(8),
+        vsWz.padStart(9),
     );
   }
 
@@ -256,19 +222,51 @@ for (const { label, payloads } of corpora) {
     built.flat().map(({ frame, out }) => ({ data: frame, bytes: out })),
   );
   const shapeCounts = built.map((frames) => frames.length);
+  const ownCount = shapeCounts[0] ?? 0;
+  const lvl3Count = shapeCounts[1] ?? 0;
+  const gzipCount = shapeCounts[2] ?? 0;
+  const ownAndLvl3Picks = Array.from({ length: ownCount + lvl3Count }, (_, i) => i);
+  const lvl3Picks = Array.from({ length: lvl3Count }, (_, i) => ownCount + i);
+  const gzipPicks = Array.from({ length: gzipCount }, (_, i) => ownCount + lvl3Count + i);
 
   const decodeRows: Array<[string, string, Array<number>]> = [];
-  for (const [dLabel, verifies, subject] of DECODERS) {
-    const rates = iso.measure(subject, stagedFrames);
-    let at = 0;
-    const perFrame = shapeCounts.map((count) => {
-      const slice = rates.slice(at, at + count);
-      at += count;
-      return median(slice);
-    });
-    decodeRows.push([dLabel, verifies, perFrame]);
+  let wzOwnRates: Array<number> = [];
+  let wzLvl3Rates: Array<number> = [];
+  let fzLvl3Rates: Array<number> = [];
+  let fflateGzipRates: Array<number> = [];
+  for (const [dLabel, verifies, subject, pick] of DECODERS) {
+    if (pick === "lvl3") {
+      const rates = iso.measure(subject, stagedFrames, lvl3Picks);
+      if (subject === "fzstd") fzLvl3Rates = rates;
+      decodeRows.push([dLabel, verifies, [Number.NaN, median(rates), Number.NaN]]);
+    } else if (pick === "gzip") {
+      const rates = iso.measure(subject, stagedFrames, gzipPicks);
+      fflateGzipRates = rates;
+      decodeRows.push([dLabel, verifies, [Number.NaN, Number.NaN, median(rates)]]);
+    } else {
+      const rates = iso.measure(subject, stagedFrames, ownAndLvl3Picks);
+      const ownSlice = rates.slice(0, ownCount);
+      const lvl3Slice = rates.slice(ownCount, ownCount + lvl3Count);
+      if (subject === "wzstd") {
+        wzOwnRates = ownSlice;
+        wzLvl3Rates = lvl3Slice;
+      }
+      decodeRows.push([dLabel, verifies, [median(ownSlice), median(lvl3Slice), Number.NaN]]);
+    }
     progress.tick(`decode ${dLabel}`);
   }
+  const vsFz = median(
+    wzLvl3Rates.map((w, i) => {
+      const f = fzLvl3Rates[i] ?? Number.NaN;
+      return Number.isFinite(w) && Number.isFinite(f) && f !== 0 ? w / f : Number.NaN;
+    }),
+  );
+  const vsGunzip = median(
+    wzOwnRates.map((w, i) => {
+      const g = fflateGzipRates[i] ?? Number.NaN;
+      return Number.isFinite(w) && Number.isFinite(g) && g !== 0 ? w / g : Number.NaN;
+    }),
+  );
 
   console.log(`\n=== Decode — MB/s of output, median of ${capped.length} payloads ===`);
   console.log("  rows = decoder · columns = who produced the frame (not different decoders)");
@@ -293,19 +291,23 @@ for (const { label, payloads } of corpora) {
     }
     console.log(dLabel.padEnd(20) + verifies.padStart(9) + vals.map((v) => num(v, 10)).join(""));
   }
-  // This table and `bench:decode` are not interchangeable for the product
-  // claim. Frames here prefer node:zlib with FCS (exact output buffer);
-  // `bench:decode` uses the host CLI over a pipe (no FCS → growing buffer),
-  // which is a different decoder path, and its `vs-fz` is the median of
-  // per-payload ratios rather than a ratio of the medians printed here.
+  if (Number.isFinite(vsFz)) {
+    console.log(
+      `\n  vs-fz on lvl3 (median of per-payload ratios, wzstd verifies): ${vsFz.toFixed(2)}x`,
+    );
+  }
+  if (Number.isFinite(vsGunzip)) {
+    console.log(
+      `  vs fflate gunzip (median of per-payload ratios, wzstd own / fflate): ${vsGunzip.toFixed(2)}x`,
+    );
+  }
   console.log(
-    "\n  Product claim (vs-fz / nv/fz / verification cost): `pnpm bench:decode` only.\n" +
+    "\n  Full 4-shape + checksum-cost breakdown: `pnpm bench:decode`.\n" +
       (nodeZstd
         ? "  Frames here are node:zlib with FCS + digest; `bench:decode` uses CLI pipe (no FCS).\n"
         : cli
-          ? "  Frames here fell back to host CLI (no FCS) — same path as bench:decode;\n" +
-            "  do not treat absolute MB/s as a different decoder path.\n"
-          : "  No node:zlib and no host CLI — only own-Strong frames were measured here.\n"),
+          ? "  Frames here fell back to host CLI (no FCS) — same path as bench:decode.\n"
+          : "  No node:zlib and no host CLI — only own frames were measured here.\n"),
   );
 }
 

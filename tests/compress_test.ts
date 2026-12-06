@@ -1,26 +1,14 @@
 /**
- * compressFast / compressStrong / compressUltra: multi-seq + FSE, interop
- * with zrip + zstd CLI. Product tiers only — no L1/L3 aliases.
+ * compress / Compress / compressStream: single sweet-spot encoder + interop
+ * with zrip + host zstd CLI, plus decode-only root isolation.
  */
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compress as zripCompress, decompress as zripDecompress } from "@paddor/zrip";
-import {
-  CompressFast,
-  FAST_CONFIG,
-  compressFast,
-  compressFastStream,
-} from "../dist/compressFast.js";
-import {
-  CompressStrong,
-  STRONG_CONFIG,
-  compressStrong,
-  compressStrongStream,
-} from "../dist/compressStrong.js";
-import { ULTRA_CONFIG, compressUltra } from "../dist/compressUltra.js";
+import { Compress, compress, compressStream } from "../dist/compress.js";
 import { decompress as decompressSubpath } from "../dist/decompress.js";
 import { decompressStream as decompressStreamSubpath } from "../dist/decompressStream.js";
 import * as root from "../dist/index.js";
@@ -49,10 +37,6 @@ function assertInterop(frame: Uint8Array, data: Uint8Array, label: string): void
   }
 }
 
-/**
- * Literals_Block_Type for each compressed (type-2) block in a single-segment frame.
- * Type 2 = Huffman-compressed literals.
- */
 function compressedBlockLiteralTypes(frame: Uint8Array): Array<number> {
   assert.ok(frame.length >= 6, "frame too short");
   assert.equal(frame[0], 0x28);
@@ -80,17 +64,12 @@ function compressedBlockLiteralTypes(frame: Uint8Array): Array<number> {
   return litTypes;
 }
 
-/**
- * Low-entropy payload that leaves enough literals for Strong Huffman (type 2)
- * while still producing matches so the block is compressed.
- */
 function huffmanLiteralsPayload(len = 400): Uint8Array {
   const out = new Uint8Array(len);
   let s = 7;
   for (let i = 0; i < out.length; i++) {
     s = (Math.imul(s, 1103515245) + 12345) >>> 0;
     const r = s % 100;
-    // Zipf over a–d so Huffman beats raw; sparse copies keep a seq block.
     out[i] = r < 50 ? 0x61 : r < 75 ? 0x62 : r < 90 ? 0x63 : 0x64;
   }
   for (let i = 40; i + 8 < out.length; i += 40) {
@@ -133,25 +112,44 @@ describe("API surface", () => {
     ]);
   });
 
-  test("empty input round-trips all compressors", () => {
-    assertInterop(compressFast(new Uint8Array(0)), new Uint8Array(0), "Fast empty");
-    assertInterop(compressStrong(new Uint8Array(0)), new Uint8Array(0), "Strong empty");
-    assertInterop(compressUltra(new Uint8Array(0)), new Uint8Array(0), "Ultra empty");
+  test("package subpath entries export compress and decompress", () => {
+    const sample = bytes("subpath smoke");
+    assertBytesEqual(decompressSubpath(compress(sample)), sample);
+    assert.equal(typeof compress, "function");
+    assert.equal(typeof Compress, "function");
+    assert.equal(typeof compressStream, "function");
+    assert.equal(typeof decompressSubpath, "function");
+    assert.equal(typeof decompressStreamSubpath, "function");
+    assert.equal(decompressStreamSubpath, root.decompressStream);
+    const files = readdirSync(DIST_DIR);
+    assert.ok(files.includes("compress.js"), "dist/compress.js missing");
+    assert.ok(files.includes("decompress.js"), "dist/decompress.js missing");
+  });
+
+  test("empty input round-trips", () => {
+    assertInterop(compress(new Uint8Array(0)), new Uint8Array(0), "empty");
   });
 });
 
-describe("compressFast", () => {
+describe("compress", () => {
   for (const { name, data } of CASES) {
     test(`round-trip ${name} (${data.length} B)`, () => {
-      assertInterop(compressFast(data), data, `Fast ${name}`);
+      assertInterop(compress(data), data, name);
     });
   }
 
   test("repetitive data shrinks", () => {
     const data = bytes("compress-me-please ".repeat(400));
-    const frame = compressFast(data);
+    const frame = compress(data);
     assert.ok(frame.length < data.length * 0.2);
-    assertInterop(frame, data, "Fast shrink");
+    assertInterop(frame, data, "shrink");
+  });
+
+  test("zeros shrink", () => {
+    const data = new Uint8Array(50_000);
+    const frame = compress(data);
+    assert.ok(frame.length < 64);
+    assertInterop(frame, data, "zeros");
   });
 
   test("random data round-trips", () => {
@@ -159,230 +157,42 @@ describe("compressFast", () => {
     for (let i = 0; i < data.length; i++) {
       data[i] = (Math.imul(i + 17, 1103515245) + 12345) & 0xff;
     }
-    assertInterop(compressFast(data), data, "Fast random");
-  });
-});
-
-describe("compressStrong", () => {
-  for (const { name, data } of CASES) {
-    test(`round-trip ${name} (${data.length} B)`, () => {
-      assertInterop(compressStrong(data), data, `Strong ${name}`);
-    });
-  }
-
-  test("zeros shrink", () => {
-    const data = new Uint8Array(50_000);
-    const frame = compressStrong(data);
-    assert.ok(frame.length < 64);
-    assertInterop(frame, data, "Strong zeros");
+    assertInterop(compress(data), data, "random");
   });
 
   test("multi-block round-trip", () => {
     const data = mixedCorpus(200_000);
-    const frame = compressStrong(data);
-    assertInterop(frame, data, "Strong multi-block");
+    const frame = compress(data);
+    assertInterop(frame, data, "multi-block");
     assert.ok(frame.length < data.length * 0.6);
   });
 
   test("emits Huffman-compressed literals (type 2) and interops", () => {
     const data = huffmanLiteralsPayload(400);
-    const frame = compressStrong(data);
+    const frame = compress(data);
     const litTypes = compressedBlockLiteralTypes(frame);
     assert.ok(
       litTypes.includes(2),
       `expected Huffman literals type 2, got ${JSON.stringify(litTypes)}`,
     );
-    assertInterop(frame, data, "Strong Huffman");
+    assertInterop(frame, data, "Huffman");
   });
-});
 
-describe("compressUltra", () => {
-  for (const { name, data } of CASES) {
-    test(`round-trip ${name} (${data.length} B)`, () => {
-      assertInterop(compressUltra(data), data, `Ultra ${name}`);
-    });
-  }
+  test("rep-friendly corpus crushes well under 1%", () => {
+    const data = repFriendly(60_000);
+    const frame = compress(data);
+    assertInterop(frame, data, "rep-friendly");
+    assert.ok(frame.length < data.length * 0.01, `expected <1% ratio, got ${frame.length}`);
+  });
 
   test("emits content checksum (4 trailing digest bytes)", () => {
-    const data = bytes("checksum ultra ".repeat(200));
-    const frame = compressUltra(data);
-    // Frame content checksum is always on for our encoders; mismatch when
-    // the last 4 bytes are flipped proves they are a live digest.
+    const data = bytes("checksum test ".repeat(200));
+    const frame = compress(data);
     const broken = new Uint8Array(frame);
     const last = broken.length - 1;
     broken[last] = ((broken[last] ?? 0) ^ 0xff) & 0xff;
     assert.throws(() => decompress(broken));
-    assertInterop(frame, data, "Ultra checksum frame");
-  });
-
-  // Ultra <= Strong on size is a ratio baseline, not correctness: it lives in
-  // `pnpm bench:check` (scripts/bench_check.ts).
-  test("round-trips the mixed corpus", () => {
-    const data = mixedCorpus(80_000);
-    assertInterop(compressStrong(data), data, "mixed Strong");
-    assertInterop(compressUltra(data), data, "mixed Ultra");
-  });
-
-  test("repetitive data shrinks and interops", () => {
-    const data = bytes("ultra-compress-me ".repeat(800));
-    const frame = compressUltra(data);
-    assert.ok(frame.length < data.length * 0.15);
-    assertInterop(frame, data, "Ultra shrink");
-  });
-});
-
-describe("dist subpaths and Fast isolation", () => {
-  test("shipped matcher policies stay on their measured hill-climb points", () => {
-    assert.deepEqual(
-      {
-        chainLimit: FAST_CONFIG.chainLimit,
-        hashBits: FAST_CONFIG.hashBits,
-        patience: FAST_CONFIG.patience,
-        preferRepOffsets: FAST_CONFIG.preferRepOffsets,
-        probeReps: FAST_CONFIG.probeReps,
-        rowBits: FAST_CONFIG.rowBits,
-        searchSkipShift: FAST_CONFIG.searchSkipShift,
-      },
-      {
-        chainLimit: 4,
-        hashBits: 17,
-        patience: 4,
-        preferRepOffsets: true,
-        probeReps: true,
-        rowBits: 2,
-        searchSkipShift: 8,
-      },
-    );
-    assert.deepEqual(
-      {
-        chainLimit: STRONG_CONFIG.chainLimit,
-        hashBits: STRONG_CONFIG.hashBits,
-        patience: STRONG_CONFIG.patience,
-        probeReps: STRONG_CONFIG.probeReps,
-        searchSkipShift: STRONG_CONFIG.searchSkipShift,
-      },
-      {
-        chainLimit: 20,
-        hashBits: 17,
-        patience: 4,
-        probeReps: true,
-        searchSkipShift: 0,
-      },
-    );
-    assert.deepEqual(
-      {
-        chainLimit: ULTRA_CONFIG.chainLimit,
-        patience: ULTRA_CONFIG.patience,
-        probeReps: ULTRA_CONFIG.probeReps,
-        searchSkipShift: ULTRA_CONFIG.searchSkipShift,
-      },
-      {
-        chainLimit: 24,
-        patience: 2,
-        probeReps: true,
-        searchSkipShift: 0,
-      },
-    );
-  });
-
-  test("package subpath entries export compress/decompress", () => {
-    const sample = bytes("subpath smoke");
-    assertBytesEqual(decompressSubpath(compressFast(sample)), sample);
-    assertBytesEqual(decompressSubpath(compressStrong(sample)), sample);
-    assertBytesEqual(decompressSubpath(compressUltra(sample)), sample);
-    assert.equal(typeof compressFast, "function");
-    assert.equal(typeof compressStrong, "function");
-    assert.equal(typeof compressUltra, "function");
-    assert.equal(typeof decompressSubpath, "function");
-    assert.equal(typeof decompressStreamSubpath, "function");
-    assert.equal(decompressStreamSubpath, root.decompressStream);
-    assert.equal(typeof CompressFast, "function");
-    assert.equal(typeof CompressStrong, "function");
-    assert.equal(typeof compressFastStream, "function");
-    assert.equal(typeof compressStrongStream, "function");
-  });
-
-  test("compressFast dist graph has no Huffman or custom-FSE markers", () => {
-    const entry = readFileSync(join(DIST_DIR, "compressFast.js"), "utf8");
-    const sharedNames = readdirSync(DIST_DIR).filter(
-      (name) => name.startsWith("shared-") && name.endsWith(".js"),
-    );
-    assert.ok(sharedNames.length > 0, "expected shared-*.js chunk(s)");
-    const chunks = [entry, ...sharedNames.map((n) => readFileSync(join(DIST_DIR, n), "utf8"))];
-    const forbidden = [
-      "maxNumBits",
-      "tryEncodeHuffmanLiterals",
-      "writeDirectWeightHeader",
-      "buildHuffmanTable",
-      "encodeLiteralsWithHuffman",
-      // Strong/Ultra-only sequence tables; Fast always uses the predefined ones.
-      "selectSequenceTable",
-      "writeTableDescription",
-      "normalizeCounts",
-    ];
-    for (const src of chunks) {
-      for (const marker of forbidden) {
-        assert.ok(
-          !src.includes(marker),
-          `Fast/shared dist must not contain Strong-only marker ${marker}`,
-        );
-      }
-    }
-    // Quality packing chunk (when present) should still carry Huffman fields.
-    const qualityChunks = readdirSync(DIST_DIR).filter(
-      (name) =>
-        (name.startsWith("l3-") || name.startsWith("literals-huffman-")) && name.endsWith(".js"),
-    );
-    assert.ok(qualityChunks.length > 0, "expected quality Huffman chunk");
-    const qSrc = readFileSync(join(DIST_DIR, qualityChunks[0] ?? ""), "utf8");
-    assert.ok(qSrc.includes("maxNumBits"), "expected quality chunk to retain Huffman maxNumBits");
-  });
-
-  test("compressUltra is a separate entry (tree-shake surface)", () => {
-    assert.ok(readdirSync(DIST_DIR).includes("compressUltra.js"), "dist/compressUltra.js missing");
-    const ultraEntry = readFileSync(join(DIST_DIR, "compressUltra.js"), "utf8");
-    const l3Entry = readFileSync(join(DIST_DIR, "compressStrong.js"), "utf8");
-    // Distinct product entries — not a shared multi-level compress(level).
-    assert.notEqual(ultraEntry, l3Entry);
-    assert.ok(ultraEntry.includes("compressUltra") || ultraEntry.length > 0, "ultra entry empty");
-  });
-});
-
-describe("Fast vs Strong vs Ultra distinction", () => {
-  test("Fast and Strong both round-trip mixed corpus", () => {
-    const data = mixedCorpus(80_000);
-    const f1 = compressFast(data);
-    const f3 = compressStrong(data);
-    assertInterop(f1, data, "mixed Fast");
-    assertInterop(f3, data, "mixed Strong");
-    // Fast (shallow chain, raw 8-bit match pricing) can beat Strong on some
-    // shapes; Strong still wins on expanded synthetic *totals*. Do not pin
-    // per-payload Strong < Fast here.
-    assert.ok(f1.length < data.length, "Fast should shrink mixed");
-    assert.ok(f3.length < data.length, "Strong should shrink mixed");
-  });
-
-  test("Fast and Strong both round-trip rep-friendly corpus", () => {
-    const data = repFriendly(60_000);
-    const f1 = compressFast(data);
-    const f3 = compressStrong(data);
-    assertInterop(f1, data, "rep Fast");
-    assertInterop(f3, data, "rep Strong");
-    assert.ok(f1.length < data.length * 0.1, "Fast should crush rep-friendly");
-    // Strong must not lose badly to Fast on short-period phrase reuse
-    // (patience-1 first-hit-final used to leave Strong ~20× larger while
-    // still clearing a loose 0.2× raw gate).
-    assert.ok(
-      f3.length <= Math.max(f1.length * 2, 200),
-      `Strong ${f3.length} should stay within ~2× Fast ${f1.length} on rep-friendly`,
-    );
-  });
-
-  // Size baselines (Ultra <= Strong, Ultra < 1%) live in `pnpm bench:check`.
-  test("Strong and Ultra round-trip the rep-friendly corpus", () => {
-    const data = repFriendly(60_000);
-    assertInterop(compressStrong(data), data, "rep Strong");
-    assertInterop(compressUltra(data), data, "rep Ultra");
+    assertInterop(frame, data, "checksum frame");
   });
 });
 

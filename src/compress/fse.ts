@@ -30,9 +30,7 @@ export const MATCH_LENGTH_TABLE_LOG = 6;
 export const OFFSET_CODE_TABLE_LOG = 5;
 
 function msb(val: number): number {
-  let bits = 0;
-  for (; 1 << bits <= val; ++bits);
-  return bits - 1;
+  return 31 - Math.clz32(val);
 }
 
 /** Build FSE decode table from normalized distribution (incl. -1 for "less than 1"). */
@@ -96,69 +94,96 @@ export function buildFseDecodeTable(
 }
 
 type EncodeTable = {
-  /** Row offset per symbol into `stateForNext`; -1 when absent from the table. */
-  rowOffsetBySymbol: Int32Array;
-  /** rowOffsetBySymbol[symbol] + nextState -> the state that reaches it. */
-  stateForNext: Int32Array;
+  /** Start offset per symbol into `stateTable`; -1 when absent from the table. */
+  startBySymbol: Int32Array;
+  /** Number of states (n) per symbol in the decode table. */
+  countBySymbol: Int32Array;
+  /** `tableLog - msb(n)` per symbol. */
+  hiBitsBySymbol: Uint8Array;
+  /** `(n << hiBits) - tableSize` split threshold per symbol. */
+  threshBySymbol: Int32Array;
+  /** Packed state indices grouped by symbol in ascending decode-table order. */
+  stateTable: Uint16Array;
   /** Any valid state per symbol, used to seed the backward walk. */
   seedStateBySymbol: Int32Array;
   baselineByState: Int32Array;
+  tableSize: number;
 };
 
 const encodeCache = new WeakMap<FseDecodeTable, EncodeTable>();
 
 /**
- * Invert a decode table into a next-state lookup.
+ * Compact O(tableSize) FSE encode table.
  *
- * For any symbol, the `[baseline, baseline + 2^numBits)` ranges of its states
- * tile `[0, tableSize)` exactly, so every reachable next state has exactly one
- * predecessor per symbol. Materializing that map costs
- * `distinctSymbols * tableSize` entries and turns encoding into a lookup.
+ * In `buildFseDecodeTable`, the `n` states for a symbol are assigned
+ * `nextState = n..2n-1` in ascending state order. Their `[baseline, baseline + 2^nbBits)`
+ * ranges partition `[0, tableSize)` into two contiguous bands split at
+ * `thresh = (n << (tableLog - msb(n))) - tableSize`:
+ * - `target < thresh` uses `nbBits = tableLog - msb(n) - 1`
+ * - `target >= thresh` uses `nbBits = tableLog - msb(n)`
+ * and in both bands `k = ((target + tableSize) >>> nbBits) - n` indexes directly
+ * into that symbol's slice of `stateTable`. This uses ~1 KB instead of an
+ * O(symbols * tableSize) matrix (~108 KB per custom table).
  */
 function getEncodeTable(table: FseDecodeTable): EncodeTable {
   const cached = encodeCache.get(table);
   if (cached) return cached;
   const tableSize = table.length;
+  const tableLog = table.tableLog;
+  const symArr = table.symbol;
   let maxSymbol = 0;
   for (let s = 0; s < tableSize; s++) {
-    const sym = table.symbol[s] ?? 0;
+    const sym = symArr[s]!;
     if (sym > maxSymbol) maxSymbol = sym;
   }
-  const rowOffsetBySymbol = new Int32Array(maxSymbol + 1).fill(-1);
-  const seedStateBySymbol = new Int32Array(maxSymbol + 1).fill(-1);
-  let rows = 0;
+  const len = maxSymbol + 1;
+  const countBySymbol = new Int32Array(len);
+  const seedStateBySymbol = new Int32Array(len).fill(-1);
   for (let s = 0; s < tableSize; s++) {
-    const sym = table.symbol[s] ?? 0;
-    if ((rowOffsetBySymbol[sym] ?? -1) < 0) {
-      rowOffsetBySymbol[sym] = rows * tableSize;
-      seedStateBySymbol[sym] = s;
-      rows++;
-    }
+    const sym = symArr[s]!;
+    const prevCount = countBySymbol[sym]!;
+    if (prevCount === 0) seedStateBySymbol[sym] = s;
+    countBySymbol[sym] = prevCount + 1;
   }
-  const stateForNext = new Int32Array(rows * tableSize).fill(-1);
+  const startBySymbol = new Int32Array(len).fill(-1);
+  const hiBitsBySymbol = new Uint8Array(len);
+  const threshBySymbol = new Int32Array(len);
+  const cursor = new Int32Array(len);
+  let offset = 0;
+  for (let sym = 0; sym < len; sym++) {
+    const n = countBySymbol[sym]!;
+    if (n === 0) continue;
+    startBySymbol[sym] = offset;
+    cursor[sym] = offset;
+    offset += n;
+    const hiBits = tableLog - (31 - Math.clz32(n));
+    hiBitsBySymbol[sym] = hiBits;
+    threshBySymbol[sym] = (n << hiBits) - tableSize;
+  }
+  const stateTable = new Uint16Array(tableSize);
   for (let s = 0; s < tableSize; s++) {
-    const sym = table.symbol[s] ?? 0;
-    const offset = rowOffsetBySymbol[sym] ?? 0;
-    const baseline = table.baseline[s] ?? 0;
-    const width = 1 << (table.numBits[s] ?? 0);
-    for (let v = 0; v < width; v++) {
-      const next = baseline + v;
-      if (next >= 0 && next < tableSize) stateForNext[offset + next] = s;
-    }
+    const sym = symArr[s]!;
+    const idx = cursor[sym]!;
+    stateTable[idx] = s;
+    cursor[sym] = idx + 1;
   }
   const built: EncodeTable = {
-    rowOffsetBySymbol,
-    stateForNext,
+    startBySymbol,
+    countBySymbol,
+    hiBitsBySymbol,
+    threshBySymbol,
+    stateTable,
     seedStateBySymbol,
     baselineByState: table.baseline,
+    tableSize,
   };
   encodeCache.set(table, built);
   return built;
 }
 
 export type FseStatePath = {
-  states: Array<number>;
-  updateBits: Array<number>;
+  states: Uint16Array;
+  updateBits: Uint16Array;
 };
 
 /**
@@ -173,31 +198,40 @@ export function buildStatePath(
   table: FseDecodeTable,
 ): FseStatePath | null {
   const rowCount = codes.length;
-  if (rowCount === 0) return { states: [], updateBits: [] };
-  const { rowOffsetBySymbol, stateForNext, seedStateBySymbol, baselineByState } =
-    getEncodeTable(table);
+  if (rowCount === 0) return { states: new Uint16Array(0), updateBits: new Uint16Array(0) };
+  const {
+    startBySymbol,
+    countBySymbol,
+    hiBitsBySymbol,
+    threshBySymbol,
+    stateTable,
+    seedStateBySymbol,
+    baselineByState,
+    tableSize,
+  } = getEncodeTable(table);
 
+  const symLen = seedStateBySymbol.length;
   const lastCode = codes[rowCount - 1] ?? -1;
-  if (lastCode < 0 || lastCode >= seedStateBySymbol.length) return null;
-  let state = seedStateBySymbol[lastCode] ?? -1;
+  if (lastCode < 0 || lastCode >= symLen) return null;
+  let state = seedStateBySymbol[lastCode]!;
   if (state < 0) return null;
 
-  // Pre-sized plain arrays (filled below); avoids per-index Array.from callbacks.
-  const states: Array<number> = Array.from({ length: rowCount });
-  const updateBits: Array<number> = Array.from({
-    length: Math.max(0, rowCount - 1),
-  });
+  const states = new Uint16Array(rowCount);
+  const updateBits = new Uint16Array(rowCount > 1 ? rowCount - 1 : 0);
   states[rowCount - 1] = state;
 
   for (let row = rowCount - 2; row >= 0; row--) {
     const code = codes[row] ?? -1;
-    if (code < 0 || code >= rowOffsetBySymbol.length) return null;
-    const offset = rowOffsetBySymbol[code] ?? -1;
-    if (offset < 0) return null;
-    const previous = stateForNext[offset + state] ?? -1;
-    if (previous < 0) return null;
+    if (code < 0 || code >= symLen) return null;
+    const start = startBySymbol[code]!;
+    if (start < 0) return null;
+    const n = countBySymbol[code]!;
+    const hiBits = hiBitsBySymbol[code]!;
+    const nbBits = state < threshBySymbol[code]! ? hiBits - 1 : hiBits;
+    const k = ((state + tableSize) >>> nbBits) - n;
+    const previous = stateTable[start + k]!;
     states[row] = previous;
-    updateBits[row] = state - (baselineByState[previous] ?? 0);
+    updateBits[row] = state - baselineByState[previous]!;
     state = previous;
   }
   return { states, updateBits };

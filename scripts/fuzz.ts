@@ -23,9 +23,7 @@
  * offending input under `.tmp/fuzz/`.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { compressFast } from "../dist/compressFast.js";
-import { compressStrong } from "../dist/compressStrong.js";
-import { compressUltra } from "../dist/compressUltra.js";
+import { compress } from "../dist/compress.js";
 import { Decompress, decompress, ZstdError } from "../dist/decompress.js";
 import { hasNodeZstd, nodeZstdCompress, nodeZstdDecompress } from "../tests/helpers/node_zstd.ts";
 
@@ -234,12 +232,8 @@ function iteration(i: number): string {
   const size = r() < 0.15 ? int(r, 0, 64) : int(r, 0, 1 << int(r, 8, 19));
   const data = gen(r, size);
 
-  // 1. our encoders → libzstd and ourselves
-  const encoders: Array<[string, (d: Uint8Array) => Uint8Array]> = [
-    ["fast", compressFast],
-    ["strong", compressStrong],
-  ];
-  if (size <= 1 << 17) encoders.push(["ultra", compressUltra]);
+  // 1. our encoder → libzstd and ourselves
+  const encoders: Array<[string, (d: Uint8Array) => Uint8Array]> = [["wzstd", compress]];
   const frames: Array<[string, Uint8Array]> = [];
   for (const [name, enc] of encoders) {
     const frame = enc(data);
