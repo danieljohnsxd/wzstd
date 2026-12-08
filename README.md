@@ -27,9 +27,11 @@ wzstd is a plain ES module you import and call:
 - **Smaller than gzip.** 4% smaller than `fflate` on Silesia and 27% smaller on
   the in-repo corpus, as fast or faster. Matches C `zstd -3` on ratio.
 - **As fast as fzstd or faster, while verifying** the checksum of every frame.
-- **Safe on untrusted input.** Output is capped at 64 MiB by default, oversized
-  windows are rejected, and every byte flip and truncation of every test frame
-  is checked to throw a `ZstdError`, never to return wrong bytes.
+- **Safe on untrusted input.** Output is capped at 32 MiB by default
+  (configurable with `maxSize`), sized so a decompression bomb throws before a
+  64 MiB Convex isolate or a 128 MB Worker runs out of memory. Oversized windows
+  are rejected, and every byte flip and truncation of every test frame is
+  checked to throw a `ZstdError`, never to return wrong bytes.
 - **Reads what `zstd` writes** (levels −8 through 22, concatenated and skippable
   frames), and what it writes reads back in `zstd`, `node:zlib` and browsers.
 
@@ -66,7 +68,7 @@ import { decompress } from "wzstd";
 import { compress } from "wzstd/compress";
 
 const frame = compress(bytes);
-const back = decompress(frame); // checksum verified, output capped at 64 MiB
+const back = decompress(frame); // checksum verified, output capped at 32 MiB
 ```
 
 | Import                   | Exports                                                                      |

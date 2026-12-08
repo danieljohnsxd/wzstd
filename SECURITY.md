@@ -18,7 +18,7 @@ coordinates that reproduce it) and the runtime you observed it on.
 
 - `decompress`, `Decompress`, `decompressStream` — any panic, wrong output,
   silent checksum bypass, or **resource exhaustion on untrusted input**:
-  - **Decompression bombs.** Output is capped by `maxSize` (default 64 MiB,
+  - **Decompression bombs.** Output is capped by `maxSize` (default 32 MiB,
     counted across every frame of the input, on all three entry points). A
     way to make the decoder allocate or emit materially more than `maxSize`,
     or allocate from a header field before data proves it, is in scope.

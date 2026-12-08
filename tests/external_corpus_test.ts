@@ -76,7 +76,7 @@ describe(
     for (const payload of payloads) {
       test(`${payload.name}: round-trips through every decoder`, () => {
         const frame = compress(payload.data);
-        // User files may exceed the 64 MiB default output cap.
+        // User files may exceed the 32 MiB default output cap.
         assert.deepEqual(
           decompress(frame, { maxSize: Infinity }),
           payload.data,

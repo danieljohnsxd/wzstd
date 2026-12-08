@@ -83,9 +83,9 @@ like every other row. And frames from `node:zlib`'s one-shot API carry no digest
 unless asked, so that helper takes a `checksum` argument; pass `true` when the
 frames are meant to exercise verification.
 
-**Output cap & structural hardening.** `maxSize` (default 64 MiB, `Infinity` opts out, anything else
+**Output cap & structural hardening.** `maxSize` (default 32 MiB, `Infinity` opts out, anything else
 not a non-negative safe integer is a `TypeError`) bounds total output on all
-three decode entry points — the same option name and default as wgzip. Never
+three decode entry points — the same option name and default as wgzip. 32 MiB is sized to the smallest common isolate: one-shot decode of a bomb peaks near 1.5× the cap (the last buffer doubling), so it must throw inside Convex's 64 MiB and Workers' 128 MB; 64 MiB did not. Do not raise the default without re-measuring that peak. The growing buffer must jump from half the cap straight to `rm + st.m`; growing to exactly the cap first adds a second cap-sized copy (2×), which `tests/bomb_memory_test.ts` catches. Never
 let a header field size an allocation past it, and never move the
 per-sequence bound in `rzb` back behind the loop: that is what kept CPU
 proportional to output (`tests/limits_test.ts`). Also keep these hardened

@@ -132,7 +132,7 @@ describe("maxSize", () => {
     }
   });
 
-  test("a 10 KB RLE bomb stops at the 64 MiB default on every path", async () => {
+  test("a 10 KB RLE bomb stops at the 32 MiB default on every path", async () => {
     const bomb = rleBomb(2500); // 10006 bytes, 327 MB if fully decoded
     assert.ok(bomb.length < 11_000);
     assert.equal(
@@ -150,17 +150,21 @@ describe("maxSize", () => {
     });
   });
 
-  test("Infinity opts out; the default is exactly 64 MiB", () => {
-    const over = rleBomb(513); // 64 MiB + 128 KiB
+  test("Infinity opts out; the default is exactly 32 MiB", () => {
+    const over = rleBomb(257); // 32 MiB + 128 KiB
     assert.equal(
       code(() => decompress(over)),
       ZstdErrorCode.OutputTooLarge,
     );
-    assert.equal(decompress(over, { maxSize: Infinity }).length, 513 * 131072);
-    assert.equal(streamAll(over, { maxSize: Infinity }), 513 * 131072);
-    const exact = rleBomb(512); // exactly 64 MiB
-    assert.equal(decompress(exact).length, 64 * MiB);
-    assert.equal(streamAll(exact), 64 * MiB);
+    assert.equal(
+      code(() => streamAll(over)),
+      ZstdErrorCode.OutputTooLarge,
+    );
+    assert.equal(decompress(over, { maxSize: Infinity }).length, 257 * 131072);
+    assert.equal(streamAll(over, { maxSize: Infinity }), 257 * 131072);
+    const exact = rleBomb(256); // exactly 32 MiB
+    assert.equal(decompress(exact).length, 32 * MiB);
+    assert.equal(streamAll(exact), 32 * MiB);
   });
 
   test("the cap is exact and counts every concatenated frame", () => {

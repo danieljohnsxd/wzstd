@@ -159,8 +159,13 @@ const ec: Record<ZstdErrorCodeValue, string> = {
  */
 const MAX_WINDOW = 2 ** 27;
 
-/** Default output cap for every decode entry point: 64 MiB. */
-const MAX_SIZE = 64 * 1024 * 1024;
+/**
+ * Default output cap for every decode entry point: 32 MiB. A bomb stopped at
+ * the cap peaks near 1.5× it in one-shot decode (the last buffer doubling), so
+ * 32 MiB leaves room to throw inside a 64 MiB Convex isolate or a 128 MB
+ * Cloudflare Worker, where a 64 MiB cap ran out of memory first.
+ */
+const MAX_SIZE = 32 * 1024 * 1024;
 
 /**
  * Output upper bound per input byte. A block regenerates at most 128 KiB and
@@ -1027,8 +1032,10 @@ export interface ZstdDecodeOptions {
   checksum?: boolean | undefined;
   /**
    * Largest total output, in bytes, before decoding throws
-   * {@link ZstdErrorCode.OutputTooLarge}. **Default 64 MiB**
-   * (`64 * 1024 * 1024`). Pass `Infinity` to opt out explicitly.
+   * {@link ZstdErrorCode.OutputTooLarge}. **Default 32 MiB**
+   * (`32 * 1024 * 1024`). Pass `Infinity` to opt out explicitly. Large
+   * trusted payloads are cheaper through {@link Decompress} or
+   * `decompressStream`, whose memory is bounded by the window, not the output.
    *
    * A zstd frame can regenerate 128 KiB from 4 input bytes, so without a cap a
    * 10 KB input decodes to over 300 MB. The cap covers every frame of the
@@ -1064,7 +1071,7 @@ const maxSizeOf = (o?: ZstdDecodeOptions): number => {
  * 128 MiB (libzstd's default decoder limit) are rejected with
  * `WindowSizeTooLarge`.
  *
- * **Output is capped at 64 MiB by default** — see
+ * **Output is capped at 32 MiB by default** — see
  * {@link ZstdDecodeOptions.maxSize}. Exceeding it throws `OutputTooLarge`.
  *
  * Dictionary frames are not supported: a non-zero dictionary ID throws.
@@ -1089,7 +1096,7 @@ const maxSizeOf = (o?: ZstdDecodeOptions): number => {
  * @param opts Optional bag: {@link ZstdDecodeOptions.out} for a pre-sized
  *             buffer, {@link ZstdDecodeOptions.checksum} to skip the hash,
  *             {@link ZstdDecodeOptions.maxSize} for the output cap. All
- *             default to the safe/common path (allocate, verify, 64 MiB).
+ *             default to the safe/common path (allocate, verify, 32 MiB).
  * @returns The decompressed data (the same `opts.out` when one was provided)
  */
 export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Array {
@@ -1166,10 +1173,13 @@ export function decompress(dat: Uint8Array, opts?: ZstdDecodeOptions): Uint8Arra
         const hs = st.c && ck ? new Xxh64() : null;
         for (; !st.l;) {
           // A block regenerates at most st.m bytes, so reserve that much.
-          // Doubling stops at the budget: a block may still need `st.m` past
-          // `st.y`, but never more, and output past the budget throws below.
+          // Doubling stops at the budget: once it would reach `rm`, grow once
+          // to `rm + st.m` (room for the block that crosses it, which throws
+          // below) and never again. Growing to exactly `rm` first cost one
+          // more cap-sized copy, so a bomb peaked near 2× the cap, not 1.5×.
           if (gr && st.y + st.m > ob.length) {
-            const nx = new u8(Math.max(Math.min(ob.length * 2, rm), st.y + st.m));
+            const dbl = ob.length * 2;
+            const nx = new u8(Math.max(dbl >= rm ? rm + st.m : dbl, st.y + st.m));
             nx.set(ob.subarray(0, st.y));
             st.w = ob = nx;
           }
@@ -1221,7 +1231,7 @@ export type ZstdStreamHandler = (data: Uint8Array, final?: boolean) => unknown;
 /**
  * Decompressor for Zstandard streamed data.
  * Same support as {@link decompress}: frames from encoder levels **−8…19**,
- * and the same 64 MiB default output cap ({@link ZstdDecodeOptions.maxSize}),
+ * and the same 32 MiB default output cap ({@link ZstdDecodeOptions.maxSize}),
  * counted across everything pushed.
  *
  * ```ts

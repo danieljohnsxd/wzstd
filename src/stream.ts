@@ -47,7 +47,7 @@ export {
  *
  * @param opts Decode options; see {@link ZstdDecodeOptions}. Content checksums
  *             are verified unless an explicit `{ checksum: false }` says
- *             otherwise, and output is capped at 64 MiB unless `maxSize`
+ *             otherwise, and output is capped at 32 MiB unless `maxSize`
  *             says otherwise.
  */
 export function decompressStream(

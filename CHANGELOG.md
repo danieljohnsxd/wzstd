@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- **The default `maxSize` is now 32 MiB** (was 64 MiB) on `decompress`,
+  `Decompress` and `decompressStream`. A bomb stopped at the cap peaks near
+  1.5× it during one-shot decode, which ran a 64 MiB Convex isolate out of
+  memory before the old cap could throw. Pass `maxSize` to restore the old
+  limit, or decode large trusted payloads with `decompressStream`, whose
+  memory is bounded by the window rather than the output.
+- One-shot decode of a frame without a content size no longer copies into a
+  second cap-sized buffer on the way to `OutputTooLarge`: a bomb now peaks at
+  1.5× `maxSize` (48 MiB at the default) instead of 2×.
+
 ## 0.1.1
 
 No code changes. First release published from CI through npm trusted
