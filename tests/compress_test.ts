@@ -1,6 +1,6 @@
 /**
  * compress / Compress / compressStream: single sweet-spot encoder + interop
- * with zrip + host zstd CLI, plus decode-only root isolation.
+ * with zrip + host zstd CLI, plus the root's full export surface.
  */
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
@@ -101,12 +101,16 @@ const CASES: Array<{ name: string; data: Uint8Array }> = [
 ];
 
 describe("API surface", () => {
-  test("root export is decode-only and matches the decompress subpath", () => {
+  test("root export is the whole codec and matches the subpaths", () => {
     assert.equal(decompress, decompressSubpath);
+    assert.equal(root.compress, compress);
     assert.deepEqual(Object.keys(root).sort(), [
+      "Compress",
       "Decompress",
       "ZstdError",
       "ZstdErrorCode",
+      "compress",
+      "compressStream",
       "decompress",
       "decompressStream",
     ]);

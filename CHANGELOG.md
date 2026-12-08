@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- **The root export is the whole codec.** `import { compress, decompress }
+  from "wzstd"` now works; `compress`, `Compress` and `compressStream` joined
+  the decoder on the root. Bundlers (esbuild, Rollup, Rolldown, Vite, Wrangler,
+  Convex) tree-shake the half you don't import, so bundled sizes are
+  unchanged. The `wzstd/compress`, `wzstd/decompress` and
+  `wzstd/decompressStream` subpaths stay, for unbundled code that wants to
+  load one side only.
+- CI audits workflows with wactions 0.2.0.
+
 ## 0.2.0
 
 - **The default `maxSize` is now 32 MiB** (was 64 MiB) on `decompress`,

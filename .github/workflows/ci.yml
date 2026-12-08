@@ -59,4 +59,4 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: npx --yes wactions@0.1.1 --strict --format github
+      - run: npx --yes wactions@0.2.0 --strict --format github

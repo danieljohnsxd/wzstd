@@ -1,15 +1,16 @@
 /**
  * wzstd — pure TypeScript Zstandard codec (ES2022 ESM).
  *
- * The root export is **decode-only**. The encoder lives on its own subpath so
- * an unbundled `import { decompress } from "wzstd"` never evaluates a matcher:
- * - `wzstd/compress` — `compress` / `Compress` / `compressStream`
+ * The root export is the whole codec. Bundlers drop whichever half you don't
+ * import; the subpaths load one side only, for unbundled code:
+ * - `wzstd/compress` — {@link compress} / {@link Compress} / {@link compressStream}
+ * - `wzstd/decompress` — {@link decompress} / {@link Decompress}
+ * - `wzstd/decompressStream` — {@link decompressStream}
  *
- * Decode, here and on `wzstd/decompress`:
- * - {@link decompress} — one-shot (−8…19 frames; ultra 20–22 decodes too)
- * - {@link Decompress} — streaming decode (push-based)
- * - {@link decompressStream} — streaming decode as a `TransformStream` (root only)
+ * Decode handles −8…19 frames; ultra 20–22 decodes too.
  */
+
+export { Compress, compress, compressStream } from "./compress/index.ts";
 
 export {
   Decompress,

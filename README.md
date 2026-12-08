@@ -40,8 +40,7 @@ wzstd is a plain ES module you import and call:
 Both directions stream, and memory is bounded by the window, not the input.
 
 ```ts
-import { decompressStream } from "wzstd";
-import { compressStream } from "wzstd/compress";
+import { compressStream, decompressStream } from "wzstd";
 
 // Decode a .zst download as it arrives.
 const res = await fetch("https://example.com/logs.ndjson.zst");
@@ -64,24 +63,26 @@ return new Response(body.pipeThrough(compressStream()), {
 ## One-shot
 
 ```ts
-import { decompress } from "wzstd";
-import { compress } from "wzstd/compress";
+import { compress, decompress } from "wzstd";
 
 const frame = compress(bytes);
 const back = decompress(frame); // checksum verified, output capped at 32 MiB
 ```
 
-| Import                   | Exports                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `wzstd`                  | `decompress`, `Decompress`, `decompressStream`, `ZstdError`, `ZstdErrorCode` |
-| `wzstd/decompress`       | the same, minus `decompressStream`                                           |
-| `wzstd/decompressStream` | `decompressStream`, `ZstdError`, `ZstdErrorCode`                             |
-| `wzstd/compress`         | `compress`, `Compress`, `compressStream`                                     |
+| Import                   | Exports                                                  |
+| ------------------------ | -------------------------------------------------------- |
+| `wzstd`                  | everything below                                         |
+| `wzstd/compress`         | `compress`, `Compress`, `compressStream`                 |
+| `wzstd/decompress`       | `decompress`, `Decompress`, `ZstdError`, `ZstdErrorCode` |
+| `wzstd/decompressStream` | `decompressStream`, `ZstdError`, `ZstdErrorCode`         |
 
-The root is decode-only, so importing it never loads the encoder. There are no
-levels: one tuned encoder with a 1 MiB window, inside HTTP's 8 MiB limit. Pass
-`{ maxSize }` to change the output cap or `{ checksum: false }` to skip the
-hash; every option is documented in the types.
+Import from the root for everything; bundlers drop the half you don't use. The
+subpaths load one side only, for unbundled code that wants the smaller import.
+
+There are no levels: one tuned encoder with a 1 MiB window, inside HTTP's
+8 MiB limit. Pass `{ maxSize }` to change the output cap or
+`{ checksum: false }` to skip the hash; every option is documented in the
+types.
 
 ## Benchmarks
 
