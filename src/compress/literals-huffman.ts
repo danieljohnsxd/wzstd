@@ -3,8 +3,8 @@
  * Keep this module out of the Fast import graph for tree-shaking.
  */
 
-import { tryEncodeHuffmanLiterals } from "./huffman.js";
-import { encodeLiteralsRaw } from "./literals.js";
+import { tryEncodeHuffmanLiterals } from "./huffman.ts";
+import { encodeLiteralsRaw } from "./literals.ts";
 
 export function encodeLiteralsWithHuffman(literals: Uint8Array): Uint8Array {
   if (literals.length >= 16) {

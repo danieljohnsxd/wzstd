@@ -13,7 +13,7 @@
  * Keep this out of the Fast import graph — Fast always uses the predefined tables.
  */
 
-import { buildFseDecodeTable, type FseDecodeTable } from "./fse.js";
+import { buildFseDecodeTable, type FseDecodeTable } from "./fse.ts";
 
 /** Accuracy_Log is stored as a 4-bit biased field, so 5 is the floor. */
 const MIN_TABLE_LOG = 5;

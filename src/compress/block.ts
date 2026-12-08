@@ -3,8 +3,8 @@
  * Literals encoding is injected so Fast never imports Huffman.
  */
 
-import type { SequenceCodeTable } from "./fse-tables.js";
-import { getPredefinedFseTables, buildStatePath, type FseDecodeTable } from "./fse.js";
+import type { SequenceCodeTable } from "./fse-tables.ts";
+import { getPredefinedFseTables, buildStatePath, type FseDecodeTable } from "./fse.ts";
 
 /** Parallel typed arrays holding a block's sequences without per-sequence objects. */
 export type SequenceBuffer = {

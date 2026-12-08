@@ -1,6 +1,6 @@
 // Some numerical data is initialized as -1 even when it doesn't need initialization to help the JIT infer types
 
-import { Xxh64 } from "./xxh64.js";
+import { Xxh64 } from "./xxh64.ts";
 
 // aliases for shorter compressed code (most minifers don't do this)
 const ab = ArrayBuffer,

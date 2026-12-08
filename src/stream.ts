@@ -14,14 +14,14 @@
  * `node:zlib`, which does not exist off Node. This adapter is the portable way
  * to put zstd in a stream pipeline.
  */
-import { Decompress, type ZstdDecodeOptions } from "./decompress.js";
+import { Decompress, type ZstdDecodeOptions } from "./decompress.ts";
 
 export {
   type ZstdDecodeOptions,
   ZstdError,
   ZstdErrorCode,
   type ZstdErrorCodeValue,
-} from "./decompress.js";
+} from "./decompress.ts";
 
 /**
  * A `TransformStream` that decompresses a zstd byte stream.

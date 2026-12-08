@@ -19,6 +19,6 @@ export {
   ZstdErrorCode,
   type ZstdErrorCodeValue,
   type ZstdStreamHandler,
-} from "./decompress.js";
+} from "./decompress.ts";
 
-export { decompressStream } from "./stream.js";
+export { decompressStream } from "./stream.ts";

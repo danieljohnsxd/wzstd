@@ -13,8 +13,6 @@
     "allowUnusedLabels": false,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "noEmitOnError": true,
     "noEmit": true,
     "target": "ES2022",
     // DOM is here for tests and scripts (WebAssembly, TextEncoder, streams).
@@ -22,8 +20,6 @@
     // matters, by `no-restricted-globals` scoped to src/** in .oxlintrc.json
     // — a lib setting could not express "banned in src, fine in tests".
     "lib": ["ES2022", "DOM"],
-    "module": "ES2022",
-    "moduleResolution": "bundler",
     "types": ["node"],
     "allowImportingTsExtensions": true
   },

@@ -4,7 +4,7 @@ Conventions for this repo. Follow them for all changes.
 
 ## TypeScript
 
-- **TypeScript 7** is the default: `typescript@^7` (native `tsc` for emit/types via tsdown). Typecheck + type-aware lint run together in **oxlint** (`options.typeAware` + `options.typeCheck`).
+- **TypeScript 7.1** (`typescript@7.1.1-rc` until 7.1 is stable). `tsc` is the native Go compiler: `pnpm typecheck` runs it with `noEmit`, and tsdown uses its declaration API for `.d.ts`. oxlint's type-aware rules run on `oxlint-tsgolint`, which bundles TypeScript 7.0 — so `tsc` is the gate for 7.1 semantics.
 - **Strict, erasable-syntax only TypeScript.** Single root `tsconfig.json` (`strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noEmit`). Emit is **tsdown** only; type-aware lint/check uses this config.
 - Prefer real types over escapes (`any`, non-null `!`).
 - Never use TSX (the `tsx` runner). Run TypeScript **directly through Node** — `node file.ts`, `node --test 'tests/**/*.ts'`, `node --watch` where applicable. Type stripping is **on by default** since Node 22.18 / 23.6, so `--experimental-strip-types` is obsolete: do not add it back. Local dev therefore needs **Node ≥ 22.18** (`engines.node` stays `>=22`, which describes consumers of the emitted ESM, not this repo's scripts).
@@ -131,7 +131,7 @@ commitments, not open tradeoffs — read it before "fixing" a restriction.
 ## Lint / format (Oxc)
 
 - **oxlint** + **oxfmt** (not Biome). Config: `.oxlintrc.json`, `.oxfmtrc.json` — `--init` defaults, plus oxlint `options.typeAware` / `options.typeCheck`, a `node:test` allowlist on `no-floating-promises`, `no-restricted-globals` on `src/**`, and `no-unused-expressions` off in `src/decompress.ts`. Do not re-add extra recommended rules or house style.
-- Type-aware rules + TypeScript diagnostics via **oxlint-tsgolint v7** (`options.typeAware: true` and `options.typeCheck: true`; [stable as of 2026-07-21](https://oxc.rs/blog/2026-07-22-type-aware-linting-stable)). Version scheme tracks TS 7 (e.g. `7.0.2001` ↔ TS 7.0.2). One command — **`pnpm lint`** / **`pnpm check-types`** — runs both so nothing is skipped.
+- Type-aware rules + TypeScript diagnostics via **oxlint-tsgolint v7** (`options.typeAware: true` and `options.typeCheck: true`; [stable as of 2026-07-21](https://oxc.rs/blog/2026-07-22-type-aware-linting-stable)). Version scheme tracks TS 7 (e.g. `7.0.2001` ↔ TS 7.0.2). `pnpm lint` runs both; `pnpm typecheck` adds the 7.1 `tsc` pass.
 - oxfmt defaults (spaces, `printWidth` 100, double quotes).
 - Library-only — no React/Vue/Next plugin surface unless needed.
 - Prefer `pnpm check` / `pnpm fmt` over ad-hoc tools. New code outside `src/decompress.ts` follows the defaults.
@@ -140,17 +140,22 @@ commitments, not open tradeoffs — read it before "fixing" a restriction.
 
 - **tsdown** (Rolldown) — library bundler used by the Vite+ stack. Config: `tsdown.config.ts`.
 - Output: **ESM-only**, `target: es2022`, `platform: neutral`, **minified** + `.d.ts`, no sourcemaps (not shipped in the package).
-- Do **not** emit CJS/UMD. Typecheck is via oxlint (`pnpm lint` / `pnpm check-types`), not a separate `tsc` emit.
+- Do **not** emit CJS/UMD. `tsc` never emits (`noEmit`); it is only the typecheck.
+- `exports: true` makes tsdown write `package.json` `exports` from `entry` — add a subpath by adding an entry, never by hand-editing `exports`. `publint` checks the packed tarball on every build.
 - Full **Vite+** (`vp`) is optional globally; this repo uses the same pieces as deps (`oxlint` / `oxfmt` / `tsdown`) without requiring the unified CLI.
+
+## Releasing
+
+Bump `version`, update `CHANGELOG.md`, commit, then `git tag vX.Y.Z && git push --follow-tags`. `.github/workflows/release.yml` checks the tag matches `package.json`, runs check + test, and `pnpm publish`es through npm trusted publishing (OIDC, provenance attached automatically — there is no npm token anywhere). Never publish from a laptop after 0.1.0.
 
 ## Commands
 
 ```bash
 pnpm install
-pnpm check         # fmt:check + oxlint (type-aware + typeCheck)
+pnpm check         # oxfmt --check + oxlint (type-aware) + tsc (needs a build: tests import dist/)
 pnpm fmt           # oxfmt
 pnpm lint          # oxlint (type-aware rules + TS diagnostics)
-pnpm check-types   # alias of lint (same single gate)
+pnpm typecheck     # tsc (TypeScript 7.1, noEmit)
 pnpm build         # tsdown → dist/ (ESM min + d.ts)
 pnpm test                # build + node --test (needs Node >= 22.18); synthetic fixtures only
 pnpm test --extra        # + round-trip extra-bench-data/ (opt-in; skips if absent)

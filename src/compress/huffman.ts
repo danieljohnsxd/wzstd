@@ -7,9 +7,9 @@
  * raw/RLE.
  */
 
-import { encodeReverseBitstream } from "./bitstream.js";
-import { chooseTableLog, normalizeCounts, writeTableDescription } from "./fse-tables.js";
-import { buildFseDecodeTable, buildStatePath } from "./fse.js";
+import { encodeReverseBitstream } from "./bitstream.ts";
+import { chooseTableLog, normalizeCounts, writeTableDescription } from "./fse-tables.ts";
+import { buildFseDecodeTable, buildStatePath } from "./fse.ts";
 
 /** Format cap on Huffman code length (and therefore on weight values). */
 const MAX_CODE_BITS = 11;

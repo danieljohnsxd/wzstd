@@ -8,8 +8,8 @@
  * and a 4-byte XXH64 content checksum.
  */
 
-import type { ZstdStreamHandler } from "../decompress.js";
-import { Xxh64 } from "../xxh64.js";
+import type { ZstdStreamHandler } from "../decompress.ts";
+import { Xxh64 } from "../xxh64.ts";
 import {
   createSequenceBuffer,
   pushSequence,
@@ -17,9 +17,9 @@ import {
   writeRawBlock,
   writeRLEBlock,
   type SequenceBuffer,
-} from "./block.js";
-import { selectSequenceTable } from "./fse-tables.js";
-import { encodeLiteralsWithHuffman } from "./literals-huffman.js";
+} from "./block.ts";
+import { selectSequenceTable } from "./fse-tables.ts";
+import { encodeLiteralsWithHuffman } from "./literals-huffman.ts";
 
 export const BLOCK_MAX = 128 * 1024;
 /**
