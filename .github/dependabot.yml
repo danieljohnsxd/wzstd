@@ -1,0 +1,15 @@
+# Keeps the SHA-pinned actions in .github/workflows current: one grouped PR a
+# week, and only for releases at least 7 days old (a bad release gets time to
+# be noticed and pulled). npm dependencies are updated by hand with pnpm,
+# whose release-age cooldown applies.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

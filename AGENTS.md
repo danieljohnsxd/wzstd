@@ -144,6 +144,12 @@ commitments, not open tradeoffs — read it before "fixing" a restriction.
 - `exports: true` makes tsdown write `package.json` `exports` from `entry` — add a subpath by adding an entry, never by hand-editing `exports`. `publint` checks the packed tarball on every build.
 - Full **Vite+** (`vp`) is optional globally; this repo uses the same pieces as deps (`oxlint` / `oxfmt` / `tsdown`) without requiring the unified CLI.
 
+## CI
+
+- Every `uses:` in `.github/workflows` is pinned to a full commit SHA with the version in a trailing comment. Never replace a SHA with a tag.
+- `.github/dependabot.yml` opens one grouped PR a week for action updates, only for releases at least 7 days old. Check the diff before merging; CI's zizmor job audits the workflows on that PR.
+- npm dependencies are not under Dependabot. Update them by hand with `pnpm update`; pnpm's one-day release-age cooldown and `trustPolicy: no-downgrade` apply.
+
 ## Releasing
 
 Bump `version`, update `CHANGELOG.md`, commit, then `git tag vX.Y.Z && git push origin vX.Y.Z` (push the tag by name: `--follow-tags` skips lightweight tags). `.github/workflows/release.yml` checks the tag matches `package.json`, runs check + test, and `pnpm publish`es through npm trusted publishing (OIDC, provenance attached automatically — there is no npm token anywhere). Never publish from a laptop after 0.1.0.
