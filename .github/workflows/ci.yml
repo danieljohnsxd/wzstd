@@ -46,14 +46,17 @@ jobs:
       - run: |
           node --input-type=module -e 'import { compress } from "wzstd/compress"; import { decompress } from "wzstd"; const d = new TextEncoder().encode("hi".repeat(999)); if (decompress(compress(d)).length !== d.length) process.exit(1)'
 
-  # Workflow security lint, as Vite, TanStack and pnpm run it.
-  zizmor:
+  # Workflow security lint: wactions from npm, pinned to an exact version (no install scripts,
+  # no runtime dependencies, provenance on npm). Findings annotate the PR diff.
+  wactions:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          advanced-security: false
-          annotations: true
+          node-version: 24
+          package-manager-cache: false
+      - run: npx --yes wactions@0.1.1 --strict --format github

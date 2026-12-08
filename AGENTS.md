@@ -147,7 +147,7 @@ commitments, not open tradeoffs — read it before "fixing" a restriction.
 ## CI
 
 - Every `uses:` in `.github/workflows` is pinned to a full commit SHA with the version in a trailing comment. Never replace a SHA with a tag.
-- `.github/dependabot.yml` opens one grouped PR a week for action updates, only for releases at least 7 days old. Check the diff before merging; CI's zizmor job audits the workflows on that PR.
+- `.github/dependabot.yml` opens one grouped PR a week for action updates, only for releases at least 7 days old. Check the diff before merging; CI's wactions job (`npx wactions@<version> --strict`) audits the workflows on that PR; bump its pinned version when wactions releases.
 - npm dependencies are not under Dependabot. Update them by hand with `pnpm update`; pnpm's one-day release-age cooldown and `trustPolicy: no-downgrade` apply.
 
 ## Releasing
