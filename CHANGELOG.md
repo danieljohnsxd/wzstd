@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+No code changes. First release published from CI through npm trusted
+publishing, so it carries provenance.
+
 ## 0.1.0
 
 Initial public release.

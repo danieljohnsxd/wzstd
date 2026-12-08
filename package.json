@@ -1,6 +1,6 @@
 {
   "name": "wzstd",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pure TypeScript Zstandard (zstd) codec: ~6.5 KB gzipped decoder, one tuned encoder (~8.8 KB gzipped), streaming both ways, zero native/WASM deps, checksums verified by default.",
   "keywords": [
     "browser",

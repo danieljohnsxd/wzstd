@@ -146,7 +146,7 @@ commitments, not open tradeoffs — read it before "fixing" a restriction.
 
 ## Releasing
 
-Bump `version`, update `CHANGELOG.md`, commit, then `git tag vX.Y.Z && git push --follow-tags`. `.github/workflows/release.yml` checks the tag matches `package.json`, runs check + test, and `pnpm publish`es through npm trusted publishing (OIDC, provenance attached automatically — there is no npm token anywhere). Never publish from a laptop after 0.1.0.
+Bump `version`, update `CHANGELOG.md`, commit, then `git tag vX.Y.Z && git push origin vX.Y.Z` (push the tag by name: `--follow-tags` skips lightweight tags). `.github/workflows/release.yml` checks the tag matches `package.json`, runs check + test, and `pnpm publish`es through npm trusted publishing (OIDC, provenance attached automatically — there is no npm token anywhere). Never publish from a laptop after 0.1.0.
 
 ## Commands
 
