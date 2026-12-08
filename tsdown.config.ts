@@ -6,7 +6,7 @@ import { defineConfig } from "tsdown";
 export default defineConfig({
   entry: {
     index: "src/index.ts",
-    compress: "src/compress/index.ts",
+    compress: "src/compress.ts",
     decompress: "src/decompress.ts",
     decompressStream: "src/stream.ts",
   },
