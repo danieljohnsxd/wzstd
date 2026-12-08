@@ -17,10 +17,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      # No dependency cache here: a poisoned cache must not reach a publish.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          # No dependency cache in a publish job: a poisoned cache must not reach
+          # npm. setup-node enables it on its own when packageManager is set.
+          package-manager-cache: false
       - run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
